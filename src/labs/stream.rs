@@ -1976,6 +1976,62 @@ impl Follow {
     }
 }
 
+// Expose just the anchor's layout to the viewport before the scroll div
+// prepaints its children. Forward the row unchanged, including its layout ID.
+struct AnchorRow {
+    row: AnyElement,
+    layout: Rc<std::cell::Cell<Option<gpui::LayoutId>>>,
+}
+
+impl gpui::Element for AnchorRow {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        let id = self.row.request_layout(window, cx);
+        self.layout.set(Some(id));
+        (id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: ChatBounds,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.row.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: ChatBounds,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.row.paint(window, cx);
+    }
+}
+
 fn anchor_offset(top: f32, height: f32, fraction: f32, max: f32) -> f32 {
     -(top + height * fraction).clamp(0., max)
 }
@@ -2181,6 +2237,9 @@ impl RenderOnce for AgentChat {
         let t = self.theme;
         let mut overlay = None;
         let mut previous = None;
+        let anchor = anchor.map(|(i, fraction, height)| {
+            (i, fraction, height, Rc::new(std::cell::Cell::new(None)))
+        });
         let rows =
             self.rows
                 .into_iter()
@@ -2201,7 +2260,7 @@ impl RenderOnce for AgentChat {
                         (Some(true), true) => 6.,
                         _ => 16.,
                     };
-                    if let ChatBody::Prompt(text, _) = body {
+                    let row = if let ChatBody::Prompt(text, _) = body {
                         let mut message = div().flex().justify_end().pt(px(gap));
                         if let Some(flight) = flight.as_ref().filter(|f| f.id == id) {
                             window.request_animation_frame();
@@ -2236,6 +2295,18 @@ impl RenderOnce for AgentChat {
                             theme: t,
                         })
                     }
+                    .into_any_element();
+                    if let Some((target, _, _, layout)) = &anchor
+                        && i == *target
+                    {
+                        AnchorRow {
+                            row,
+                            layout: layout.clone(),
+                        }
+                        .into_any_element()
+                    } else {
+                        row
+                    }
                 });
         let interrupt = state.clone();
         let pointer = state.clone();
@@ -2267,73 +2338,78 @@ impl RenderOnce for AgentChat {
             })
             .on_key_down(move |_, _, cx| key.update(cx, Follow::interrupt))
             .children(rows);
-        let mut viewport = div().relative().flex_1().min_h_0().child(log).child(
-            div()
+        let previous = scroll.bounds().size;
+        let mut viewport = div().relative().flex_1().min_h_0();
+        let anchored = anchor.is_some();
+        if let Some((_, fraction, old_height, layout)) = anchor {
+            let scroll = scroll.clone();
+            // GPUI clamps against this frame's content size when the log
+            // prepaints. Set the desired offset before it snapshots that value.
+            viewport = viewport.child(
+                gpui::canvas(
+                    move |bounds, window, _| {
+                        let Some(id) = layout.get() else { return };
+                        let row = window.layout_bounds(id);
+                        // Preserve the pixel inset during streaming, scale on rewrap.
+                        let height = if old_height > 0. && previous.width == bounds.size.width {
+                            old_height
+                        } else {
+                            f32::from(row.size.height)
+                        };
+                        let y = anchor_offset(
+                            f32::from(row.top() - bounds.top()),
+                            height,
+                            fraction,
+                            f32::INFINITY,
+                        );
+                        scroll.set_offset(point(px(0.), px(y)));
+                    },
+                    |_, _, _, _| {},
+                )
                 .absolute()
                 .top_0()
                 .left_0()
-                .w_full()
-                .h(px(16.))
-                .bg(gpui::linear_gradient(
-                    180.,
-                    gpui::linear_color_stop(t.card, 0.),
-                    gpui::linear_color_stop(t.card.opacity(0.), 1.),
-                )),
-        );
-        let previous = scroll.bounds().size;
+                .size_full(),
+            );
+        }
+        viewport =
+            viewport
+                .child(log)
+                .child(div().absolute().top_0().left_0().w_full().h(px(16.)).bg(
+                    gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(t.card, 0.),
+                        gpui::linear_color_stop(t.card.opacity(0.), 1.),
+                    ),
+                ));
         let viewport_bounds = scroll.bounds();
-        if let Some((i, fraction, old_height)) = anchor {
+        if anchored {
             let jump = state.clone();
-            viewport = viewport
-                .on_children_prepainted(move |_, window, _| {
-                    // Use this layout's row bounds. An absolute scroll offset alone
-                    // loses the reader's place after prepends and width changes.
-                    if let Some(row) = scroll.bounds_for_item(i) {
-                        // If text is appended to the very row being read, keep
-                        // its pixel inset. Only scale the inset on a rewrap.
-                        let height =
-                            if old_height > 0. && previous.width == scroll.bounds().size.width {
-                                old_height
+            viewport = viewport.child(
+                div()
+                    .absolute()
+                    .bottom_2()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        Button::new("jump")
+                            .theme(t)
+                            .size(ButtonSize::Sm)
+                            .variant(ButtonVariant::Outline)
+                            .label(if count == 0 {
+                                format!("↓  {}", crate::LabelKey::JumpToLatest.text(cx))
                             } else {
-                                f32::from(row.size.height)
-                            };
-                        let y = anchor_offset(
-                            f32::from(row.top() - scroll.bounds().top()),
-                            height,
-                            fraction,
-                            f32::from(scroll.max_offset().y),
-                        );
-                        if (scroll.offset().y - px(y)).abs() > px(0.5) {
-                            scroll.set_offset(point(px(0.), px(y)));
-                            window.request_animation_frame();
-                        }
-                    }
-                })
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_2()
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            Button::new("jump")
-                                .theme(t)
-                                .size(ButtonSize::Sm)
-                                .variant(ButtonVariant::Outline)
-                                .label(if count == 0 {
-                                    format!("↓  {}", crate::LabelKey::JumpToLatest.text(cx))
-                                } else {
-                                    format!("↓  {}", crate::LabelKey::NewReplies(count).text(cx))
+                                format!("↓  {}", crate::LabelKey::NewReplies(count).text(cx))
+                            })
+                            .on_click(move |_, _, cx| {
+                                jump.update(cx, |s, cx| {
+                                    s.jump = true;
+                                    cx.notify();
                                 })
-                                .on_click(move |_, _, cx| {
-                                    jump.update(cx, |s, cx| {
-                                        s.jump = true;
-                                        cx.notify();
-                                    })
-                                }),
-                        ),
-                );
+                            }),
+                    ),
+            );
         } else {
             let max = scroll.max_offset().y;
             viewport = viewport.on_children_prepainted(move |_, window, _| {

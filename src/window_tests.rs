@@ -654,6 +654,75 @@ fn label_overrides_fall_back_to_english() {
 #[cfg(feature = "labs")]
 #[test]
 #[ignore = "requires a Linux display"]
+fn chat_paints_history_at_saved_position_or_tail_on_first_frame() {
+    mount(
+        |_, _| {
+            let loaded = Rc::new(Cell::new(false));
+            let handles = [ChatScrollHandle::default(), ChatScrollHandle::default()];
+            for handle in &handles {
+                handle.restore(ChatPosition::new(4, 0.5));
+            }
+            // Keep the first paint even if the window draws again before the check.
+            let first: Rc<[std::cell::OnceCell<f32>; 4]> = Rc::default();
+            let state = (loaded.clone(), first.clone());
+            (
+                state,
+                Box::new(move |_, _| {
+                    let mut panel = div().flex().w_full();
+                    // Mount one pair with history and load the other pair later.
+                    for case in 0..4usize {
+                        let restore = case % 2 == 0;
+                        let mut chat = AgentChat::new(("chat", case), Theme::light())
+                            .height(140.)
+                            .history_len(10);
+                        if restore {
+                            chat = chat.scroll_handle(&handles[case / 2]);
+                        }
+                        if case < 2 || loaded.get() {
+                            for i in 0..10usize {
+                                let first = first.clone();
+                                let body = gpui::canvas(
+                                    |_, _, _| (),
+                                    move |bounds, _, window, _| {
+                                        let viewport = window.content_mask().bounds;
+                                        if restore && i == 4 {
+                                            // The row includes a 6px gap above the 100px body.
+                                            first[case].get_or_init(|| {
+                                                f32::from(bounds.top() - viewport.top())
+                                            });
+                                        } else if !restore && i == 9 {
+                                            first[case].get_or_init(|| {
+                                                f32::from(viewport.bottom() - bounds.bottom())
+                                            });
+                                        }
+                                    },
+                                )
+                                .w_full()
+                                .h(gpui::px(100.));
+                                chat = chat.metadata(i, body);
+                            }
+                        }
+                        panel = panel.child(chat);
+                    }
+                    panel.into_any_element()
+                }),
+            )
+        },
+        |w, cx, (loaded, first)| {
+            assert!(first[2].get().is_none() && first[3].get().is_none());
+            loaded.set(true);
+            draw(w, cx);
+            for (case, expected) in [-47., 12., -47., 12.].into_iter().enumerate() {
+                let actual = first[case].get().unwrap();
+                assert!((actual - expected).abs() <= 0.5, "case {case}: {first:?}");
+            }
+        },
+    );
+}
+
+#[cfg(feature = "labs")]
+#[test]
+#[ignore = "requires a Linux display"]
 fn chat_restores_by_turn_after_async_history_and_prepend() {
     mount(
         |_, _| {

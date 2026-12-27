@@ -98,7 +98,7 @@ fn fields(window: &mut Window, cx: &mut App) {
 
 - `AgentStep::new(id, title, body)`의 ID는 같은 부모 안에서 고유해야 한다. `AgentRun`에 `.thinking(step)`이나 `.tool(status, step)`으로 넣어도 단계의 ID를 사용한다. `SidebarSection::new(id, items)`는 표시 이름을 바꿔도 상태를 유지한다. 접기 상태의 키는 패널 경로와 섹션 ID의 쌍이다.
 - `AgentChat`에서 `.reply(...)`와 사용자 정의 답변인 `.turn(...)`만 읽지 않은 답변에 포함한다. 발신자 머리말과 안내는 `.metadata(id, body)`로 넣는다. `.history_len(n)`은 맨 앞의 n개 행을 불러온 기록으로 처리한다. 사용자 메시지와 메타데이터도 행 수에 포함한다.
-- 대화별로 `ChatScrollHandle::default()`를 보관해 `.scroll_handle(&handle)`로 연결한다. `handle.position()`으로 맨 위의 턴 ID와 가려진 비율을 저장한다. 복귀 전에 `handle.restore(position)`을 호출하면 해당 턴이 로드된 렌더에서 위치가 복원된다. 이미 마운트된 경우 앱이 다시 그리기를 요청한다. 턴이 삭제됐다면 `handle.cancel_restore()`로 대기를 취소한다.
+- 대화별로 `ChatScrollHandle::default()`를 보관해 `.scroll_handle(&handle)`로 연결한다. `handle.position()`으로 맨 위의 턴 ID와 가려진 비율을 저장한다. 복귀 전에 `handle.restore(position)`을 호출하면 해당 턴이 처음 그려지는 프레임부터 저장한 위치가 보인다. 이미 마운트된 경우 앱이 다시 그리기를 요청한다. 턴이 삭제됐다면 `handle.cancel_restore()`로 대기를 취소한다.
 - `.composer(&draft, send)`는 Enter를 직접 처리한다. 같은 초안에서 별도 `Submit` 구독으로 전송을 중복 처리하지 않는다. 스트리밍 속도는 `StreamOptions::default().min_rate(40)`처럼 초당 유니코드 스칼라 수로, 시간은 밀리초로 지정한다.
 
 ## 로컬 개발

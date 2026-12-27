@@ -1,0 +1,15 @@
+[package]
+name = "charlotte-gpui"
+version = "0.1.0"
+edition = "2024"
+description = "Charlotte components for GPUI desktop applications"
+
+[features]
+default = []
+labs = []
+
+[dependencies]
+gpui = "0.3.0"
+
+[dev-dependencies]
+gpui_platform = { version = "0.3.0", features = ["wayland", "x11"] }

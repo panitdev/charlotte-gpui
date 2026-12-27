@@ -4,14 +4,14 @@ pub mod components;
 pub mod glass;
 pub mod motion;
 pub mod overlay;
-pub use overlay::{OverlayHost, OverlayStack};
 pub mod text;
 pub mod theme;
 
 pub use components::{
-    Button, ButtonSize, ButtonVariant, Card, CardHeader, CheckState, Checkbox, Input, Label,
-    Switch, Textarea, ToggleSize,
+    Button, ButtonSize, ButtonVariant, Card, CardHeader, CheckState, Checkbox, DropdownMenu, Input,
+    Label, Select, Switch, Textarea, ToggleSize,
 };
+pub use overlay::{OverlayHost, OverlayStack};
 pub use text::{TextEvent, TextState};
 pub use theme::Theme;
 

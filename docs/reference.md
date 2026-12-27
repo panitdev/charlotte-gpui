@@ -89,8 +89,8 @@ Linux X11 가상 창(Xvfb, SwiftShader)에서 확인했다. Select를 연 채 Ta
 | CommandDrawer / Nested | Flows의 Command drawer → Settings → Profile | 중첩 경로와 뒤로 가기 검사. 드래그 닫기와 화면 전환 애니메이션 미지원 |
 | FlowDialog / Default, NonDismissible, Mobile | Flows의 Flow dialog와 Required setup | 이름 편집 후 검토 및 저장. 작은 창에서 하단 정렬. 높이와 불투명도 전환 애니메이션 미지원 |
 | StreamText / Replay | Streaming에서 Stream example로 새 응답 생성 | UTF-8 경계, 스트리밍 속도와 모션 줄이기 검사. 사용자 정의 렌더러 지원 |
-| AgentRun / States, ThinkingControlled, Streaming | Streaming의 Agent run | 도구 상태, 접기, 진행 중인 텍스트 표시. 타임라인과 접기 애니메이션은 생략 |
-| AgentChat / History, Queued, Streaming, JumpToLatest | Streaming의 로컬 대화와 메시지 대기열 | 스크롤 위치 및 읽지 않은 메시지 계산 검사. 승인·인용·재시도 등은 앱의 사용자 정의 행으로 구성 |
+| AgentRun / States, ThinkingControlled, Streaming | Streaming의 Agent run | 도구 상태, 접기, 진행 중인 텍스트 표시. 타임라인 그리기와 접기, 상태 전환 지원. 미리보기 페이드는 테마 배경색 사용 |
+| AgentChat / History, Queued, Streaming, JumpToLatest | Streaming의 로컬 대화와 메시지 대기열 | 전송 시 말풍선 이동과 입력 대기 표시, 스크롤 복귀 지원. 글자 단위 경로 변형은 생략. 승인·인용·재시도 등은 앱의 사용자 정의 행으로 구성 |
 | AmbientBackground / Default, Contained | Ambient의 범위, 디버그, 모션 줄이기 스위치 | 그라데이션 텍스처 5개, 키프레임, 정지·재개 검사. 반투명 카드에 배경 블러 생략 |
 
 Linux Xvfb와 SwiftShader에서 Navigation 및 중첩 Drawer를 열고 필수 FlowDialog의 외부 클릭과 Escape 차단, Tab과 Enter로 검토 화면 진입을 확인했다. 대화 응답을 생성하면서 위로 스크롤한 후 창 폭을 960px에서 720px로 줄였을 때 이전 메시지가 계속 보였다. Ambient에서 960 × 880 창의 연속 60회 렌더 간격 p95는 48.2ms였다. 이 값은 소프트웨어 렌더러에서 측정한 전체 뷰 갱신 간격이며 실제 GPU 시간이나 배경 효과의 추가 비용은 측정하지 않았다.

@@ -298,15 +298,13 @@ impl Lens {
         let light = ((-0.55 * nx - 0.84 * ny) / radius).clamp(-1., 1.);
         let rim = (1.4 - inset).clamp(0., 1.);
         let (gleam, shade) = if self.button_glass {
-            // Broad upper reflection, narrow inner glint and a lower bevel.
             // Use the capsule normal so the highlight follows the moving lens
             // and remains constant along the flat part of each scanline.
             let upper = (-ny / radius).max(0.);
             let lower = (ny / radius).max(0.);
-            let bevel = (1. - (inset - 2.7).abs() / 1.25).max(0.);
             let reflection = 0.04 + 0.36 * upper.powi(2) + 0.21 * light.max(0.).powi(3);
             (
-                reflection + rim * 0.7 + bevel * (0.19 + 0.25 * upper),
+                reflection + rim * 0.7,
                 1. - 0.22 * curvature.powi(3) - 0.17 * lower.powi(2),
             )
         } else {

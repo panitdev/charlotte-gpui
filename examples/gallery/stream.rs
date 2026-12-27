@@ -163,29 +163,27 @@ impl Render for Stream {
                 .border_color(t.border)
         };
         let run = AgentRun::new("run", t)
-            .thinking(
+            .thinking(AgentStep::new(
                 "plan",
-                AgentStep::new(
-                    "Review plan",
-                    "Check the page, locate its sidebar entry and report the result.",
-                ),
-            )
+                "Review plan",
+                "Check the page, locate its sidebar entry and report the result.",
+            ))
             .tool(
-                "read",
                 AgentStepState::Success,
                 AgentStep::new(
+                    "read",
                     "Read documentation",
                     "Found the live example and a props table in agent-chat.mdx.",
                 ),
             )
             .tool(
-                "write",
                 if busy {
                     AgentStepState::Running
                 } else {
                     AgentStepState::Success
                 },
                 AgentStep::new(
+                    "write",
                     "Prepare reply",
                     "The simulator releases five characters every 120 ms.",
                 ),

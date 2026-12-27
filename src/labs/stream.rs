@@ -337,6 +337,7 @@ type ModeChange = Box<dyn Fn(AgentThinkingMode, &mut Window, &mut App)>;
 /// or pass a StreamText to pace reasoning. Peek follows the last six lines.
 #[derive(IntoElement)]
 pub struct AgentStep {
+    id: ElementId,
     title: SharedString,
     body: AnyElement,
     theme: Theme,
@@ -347,8 +348,14 @@ pub struct AgentStep {
 }
 
 impl AgentStep {
-    pub fn new(title: impl Into<SharedString>, body: impl IntoElement) -> Self {
+    /// Use a stable ID, unique among siblings and among rows of the same run.
+    pub fn new(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        body: impl IntoElement,
+    ) -> Self {
         Self {
+            id: id.into(),
             title: title.into(),
             body: body.into_any_element(),
             theme: Theme::default(),
@@ -498,8 +505,9 @@ fn disclosure_arrow(progress: f32, color: gpui::Hsla) -> impl IntoElement {
 
 impl RenderOnce for AgentStep {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state =
-            window.use_keyed_state("mode", cx, |_, _| Fold::new(self.mode.unwrap_or_default()));
+        let state = window.use_keyed_state((self.id.clone(), "mode"), cx, |_, _| {
+            Fold::new(self.mode.unwrap_or_default())
+        });
         let mode = self.mode.unwrap_or(state.read(cx).own);
         let expanded = mode != AgentThinkingMode::Collapsed;
         let cap = 22. * self.lines as f32 + 4.;
@@ -537,6 +545,7 @@ impl RenderOnce for AgentStep {
                 }
             });
         div()
+            .id(self.id)
             .flex()
             .flex_col()
             .items_start()
@@ -560,13 +569,6 @@ impl RenderOnce for AgentStep {
                     .when(!moving && mode == AgentThinkingMode::Peek, |d| {
                         d.max_h(px(cap))
                     })
-                    .on_children_prepainted(move |bounds, window, cx| {
-                        let full = f32::from(bounds[0].size.height);
-                        if full != measure.read(cx).full {
-                            measure.update(cx, |fold, _| fold.full = full);
-                            window.request_animation_frame();
-                        }
-                    })
                     .id("clip")
                     .when(mode == AgentThinkingMode::Peek, |d| {
                         let handle = ScrollHandle::new();
@@ -577,11 +579,24 @@ impl RenderOnce for AgentStep {
                         div()
                             .w_full()
                             .flex_none()
-                            .pl(px(22.))
-                            .pt_1()
-                            .line_height(px(22.))
-                            .text_color(self.theme.muted_foreground)
-                            .child(self.body),
+                            // A tracked clip passes its child bounds to ScrollHandle.
+                            // Measure the entire padded body on a separate, untracked div.
+                            .on_children_prepainted(move |bounds, window, cx| {
+                                let full = f32::from(bounds[0].size.height);
+                                if full != measure.read(cx).full {
+                                    measure.update(cx, |fold, _| fold.full = full);
+                                    window.request_animation_frame();
+                                }
+                            })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .pl(px(22.))
+                                    .pt_1()
+                                    .line_height(px(22.))
+                                    .text_color(self.theme.muted_foreground)
+                                    .child(self.body),
+                            ),
                     );
                 el.child(
                     div()
@@ -943,23 +958,19 @@ impl AgentRun {
             .push((id.into(), None, content.into_any_element()));
         self
     }
-    pub fn thinking(mut self, id: impl Into<ElementId>, mut step: AgentStep) -> Self {
+    pub fn thinking(mut self, mut step: AgentStep) -> Self {
         step.theme = self.theme;
         self.last_is_prose = false;
-        self.rows.push((id.into(), None, step.into_any_element()));
+        self.rows
+            .push((step.id.clone(), None, step.into_any_element()));
         self
     }
-    pub fn tool(
-        mut self,
-        id: impl Into<ElementId>,
-        status: AgentStepState,
-        mut step: AgentStep,
-    ) -> Self {
+    pub fn tool(mut self, status: AgentStepState, mut step: AgentStep) -> Self {
         step.theme = self.theme;
         step.header_height = self.node_size;
         self.last_is_prose = false;
         self.rows
-            .push((id.into(), Some(status), step.into_any_element()));
+            .push((step.id.clone(), Some(status), step.into_any_element()));
         self
     }
     pub fn tail(mut self, content: impl IntoElement) -> Self {

@@ -29,3 +29,6 @@ pub fn init(cx: &mut gpui::App) {
     gpui_component::init(cx);
     Theme::light().apply(cx);
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod window_tests;

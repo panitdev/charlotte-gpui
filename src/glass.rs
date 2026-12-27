@@ -240,7 +240,8 @@ struct Lens {
     height: f32,
     mix: f32,
     button_glass: bool,
-    // Reflection center in normalized lens coordinates, dark surfaces only.
+    dark: bool,
+    // Reflection center in normalized lens coordinates.
     light: Option<(f32, f32)>,
 }
 
@@ -273,8 +274,8 @@ impl Lens {
             height: h * sy / sx.sqrt(),
             mix: bloom.min(1.),
             button_glass,
-            light: state
-                .dark
+            dark: state.dark,
+            light: (state.dark || button_glass)
                 .then_some((-0.38 + 0.09 * state.x.value, -0.62 + 0.055 * state.y.value)),
         }
     }
@@ -300,7 +301,7 @@ impl Lens {
         let curvature = (distance / radius).min(1.);
         // Leave a translucent lip outside a solid fill. A strong inward
         // displacement otherwise extends the same flat color to the very edge.
-        let strength = if self.light.is_some() {
+        let strength = if self.light.is_some() && tint.is_some() {
             // Concentrate displacement at the lip, leaving the text area clear.
             0.34 * curvature * curvature
         } else if self.button_glass {
@@ -321,15 +322,26 @@ impl Lens {
             let edge = (1. - inset / 1.55).clamp(0., 1.);
             let upper = lobe((u - lx + 0.19) * 1.55, (v + 0.88) * 1.6);
             let bounce = lobe((u + 0.65 * lx - 0.34) * 1.8, (v - 0.85) * 2.4);
-            let sheen = (0.025
-                + 0.30 * key
-                + 0.095 * bounce
-                + edge * (0.065 + 0.88 * upper + 0.48 * bounce))
-                .min(1.);
+            let sheen = if self.dark {
+                (0.025
+                    + 0.30 * key
+                    + 0.095 * bounce
+                    + edge * (0.065 + 0.88 * upper + 0.48 * bounce))
+                    .min(1.)
+            } else {
+                (0.015 + 0.34 * key + 0.12 * bounce + edge * (0.18 + 0.9 * upper + 0.56 * bounce))
+                    .min(1.)
+            };
             let (w, h) = surface.dimensions;
             let (dx, dy) = normal(sample_x - w * 0.5, sample_y - h * 0.5, w, h);
             let inside = ((w.min(h) * 0.5 - dx.hypot(dy)) * 0.26 + 0.5).clamp(0., 1.);
-            let base = color.a * inside * (1. - sheen);
+            // Let the bright background show through the refracted fill at the lip.
+            let transmission = if self.dark {
+                1.
+            } else {
+                1. - 0.33 * curvature.powi(3)
+            };
+            let base = color.a * inside * transmission * (1. - sheen);
             let opacity = base + sheen;
             let shade = 1. - 0.10 * curvature.powi(3);
             // A cool leading reflection and a faint violet return, in BGRA.
@@ -338,7 +350,14 @@ impl Lens {
             return Rgba([
                 channel(color.b, 1.),
                 channel(color.g, 0.96 - 0.12 * bounce),
-                channel(color.r, 0.89 + 0.06 * bounce),
+                channel(
+                    color.r,
+                    if self.dark {
+                        0.89 + 0.06 * bounce
+                    } else {
+                        0.98 - 0.19 * bounce
+                    },
+                ),
                 (255. * self.mix * coverage * opacity) as u8,
             ]);
         }
@@ -451,7 +470,7 @@ impl Lens {
         if solid.is_none() && self.mix == 0. {
             return;
         }
-        if self.light.is_some() {
+        if self.dark {
             let rest = if solid.is_some() { 1. - self.mix } else { 0. };
             let alpha = 0.20 * rest + 0.14 * self.mix;
             let shadow =
@@ -871,19 +890,39 @@ mod tests {
     }
 
     #[test]
-    fn solid_button_scanlines_match_per_pixel_rendering() {
+    fn light_button_refracts_dark_fill_into_the_translucent_lip() {
+        let mut state = Motion::default();
+        state.bloom.set(1.);
         let surface = Surface {
             dimensions: BUTTON,
             gray: 0,
             stripes: false,
         };
+        let tint = Some(rgb(0x171717));
+        let lens = Lens::new(&state, true);
+        let lip = lens.pixel(surface, tint, 0., 26., 2.);
+        assert!((140..210).contains(&lip[3]));
+        assert!(lip[0] < 64);
+        assert_eq!(lens.pixel(surface, tint, 0., 0., 2.)[3], 255);
+        let image = lens.rasterize(surface, tint, 1.);
+        assert!(image.get_pixel(41, 11)[0] > image.get_pixel(89, 11)[0] + 30);
+    }
+
+    #[test]
+    fn solid_track_scanlines_match_per_pixel_rendering() {
+        let surface = Surface {
+            dimensions: TRACK,
+            gray: 0,
+            stripes: false,
+        };
         let tint = Some(rgb(0xe7000b));
         let lens = Lens {
-            center: (63., 17.),
-            width: 132.,
-            height: 50.,
+            center: (22., 10.),
+            width: 36.,
+            height: 24.,
             mix: 0.9,
-            button_glass: true,
+            button_glass: false,
+            dark: false,
             light: None,
         };
         let image = lens.rasterize(surface, tint, 2.);
@@ -907,6 +946,7 @@ mod tests {
             height: 24.,
             mix: 1.,
             button_glass: false,
+            dark: false,
             light: None,
         };
         assert_eq!(lens.pixel(surface, None, 17., 10., 1.)[3], 0);

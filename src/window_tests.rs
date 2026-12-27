@@ -695,3 +695,225 @@ fn chat_restores_by_turn_after_async_history_and_prepend() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn normalizing_an_echo_does_not_reset_selection() {
+    editor_probe(|input, w, cx| {
+        input.update(cx, |s, cx| {
+            s.editor.update(cx, |e, cx| e.set_selected_range(2..5, cx));
+            s.set_value("Cha\nrl\rot\tte", w, cx);
+            assert_eq!(s.selected_range(cx), 2..5);
+        });
+    });
+}
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn tab_skips_disabled_editor() {
+    mount(
+        |w, cx| {
+            let input = cx.new(|cx| InputState::builder().build(w, cx));
+            let a = cx.focus_handle().tab_stop(true);
+            let b = cx.focus_handle().tab_stop(true);
+            (
+                (a.clone(), b.clone()),
+                Box::new(move |_, _| {
+                    div()
+                        .child(Button::new("a").track_focus(&a))
+                        .child(Input::new("off", &input).disabled(true))
+                        .child(Button::new("b").track_focus(&b))
+                        .into_any_element()
+                }),
+            )
+        },
+        |w, cx, (a, b)| {
+            a.focus(w, cx);
+            key(w, cx, "tab");
+            assert!(b.is_focused(w));
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn second_dialog_focus_starts_in_body() {
+    mount(
+        |w, cx| {
+            let (host, stack) = OverlayHost::new(w, cx);
+            let first = cx.focus_handle().tab_stop(true);
+            let second = cx.focus_handle().tab_stop(true);
+            let target = second.clone();
+            Dialog::new("One")
+                .body(move |_, _| Button::new("one").track_focus(&first))
+                .open(&stack, cx.focus_handle(), w, cx);
+            Dialog::new("Two")
+                .body(move |_, _| Button::new("two").track_focus(&target))
+                .open(&stack, cx.focus_handle(), w, cx);
+            (
+                second,
+                Box::new(move |_, _| div().size_full().child(host.clone()).into_any_element()),
+            )
+        },
+        |w, _, second| assert!(second.is_focused(w)),
+    );
+}
+
+#[cfg(feature = "labs")]
+#[test]
+#[ignore = "requires a Linux display"]
+fn run_uses_final_node_size() {
+    let top = Rc::new(Cell::new(0.));
+    let bottom = Rc::new(Cell::new(0.));
+    let both = (top.clone(), bottom.clone());
+    run(
+        move |_, _| {
+            Box::new(move |_, _| {
+                let a = top.clone();
+                let b = bottom.clone();
+                let body = |pos: Rc<Cell<f32>>| {
+                    gpui::canvas(
+                        move |bounds, _, _| pos.set(f32::from(bounds.top())),
+                        |_, _, _, _| {},
+                    )
+                    .h_1()
+                };
+                AgentRun::new("test", Theme::light())
+                    .reveal_on_mount(false)
+                    .tool(
+                        AgentStepState::Success,
+                        AgentStep::new("a", "A", body(a)).mode(AgentThinkingMode::Expanded),
+                    )
+                    .node_size(128.)
+                    .tool(
+                        AgentStepState::Success,
+                        AgentStep::new("b", "B", body(b)).mode(AgentThinkingMode::Expanded),
+                    )
+                    .into_any_element()
+            })
+        },
+        move |_, _| assert!(both.0.get() >= 128. && both.1.get() - both.0.get() >= 128.),
+    );
+}
+
+// Exercise the gallery's actual save path with the same native window harness.
+mod settings_probe {
+    use crate as charlotte_gpui;
+    include!("../examples/gallery/settings.rs");
+
+    #[test]
+    #[ignore = "requires a Linux display"]
+    fn can_undo_after_failed_snapshot() {
+        use gpui::Focusable;
+        super::mount(
+            |w, cx| {
+                let settings = cx.new(|cx| Settings::new(w, cx));
+                (
+                    settings.clone(),
+                    Box::new(move |_, _| settings.clone().into_any_element()),
+                )
+            },
+            |w, cx, settings| {
+                let name = settings.read(cx).name.clone();
+                name.focus_handle(cx).focus(w, cx);
+                super::draw(w, cx);
+                super::key(w, cx, "a");
+                assert_ne!(name.read(cx).value(cx).as_ref(), "Charlotte");
+                settings.update(cx, |s, cx| {
+                    s.fail_next = true;
+                    s.save(cx);
+                    assert_eq!(s.status, Status::Saving);
+                });
+                super::draw(w, cx);
+                settings.update(cx, |s, cx| {
+                    s.status = Status::Failed;
+                    cx.notify();
+                });
+                super::draw(w, cx);
+                name.focus_handle(cx).focus(w, cx);
+                super::key(w, cx, "ctrl-z");
+                assert_eq!(name.read(cx).value(cx).as_ref(), "Charlotte");
+            },
+        )
+    }
+}
+
+#[cfg(feature = "labs")]
+#[test]
+#[ignore = "requires a Linux display"]
+fn covered_flow_drops_finished_body() {
+    mount(
+        |w, cx| {
+            cx.set_reduce_motion(true);
+            let (host, stack) = OverlayHost::new(w, cx);
+            let active = Rc::new(std::cell::OnceCell::new());
+            let count = Rc::new(Cell::new(0));
+            let state = (stack.clone(), active.clone(), count.clone());
+            FlowDialog::new("One").open(
+                &stack,
+                cx.focus_handle(),
+                move |flow, _, _| {
+                    let _ = active.set(flow);
+                    count.set(count.get() + 1);
+                    div()
+                },
+                w,
+                cx,
+            );
+            (
+                state,
+                Box::new(move |_, _| div().size_full().child(host.clone()).into_any_element()),
+            )
+        },
+        |w, cx, (stack, flow, count)| {
+            flow.get().unwrap().finish(w, cx);
+            let before = count.get();
+            Dialog::new("Two").open(stack, cx.focus_handle(), w, cx);
+            draw(w, cx);
+            assert_eq!(count.get(), before);
+        },
+    );
+}
+
+#[cfg(feature = "labs")]
+#[test]
+#[ignore = "requires a Linux display"]
+fn retained_flow_rejects_foreign_window() {
+    gpui_platform::application().run(|cx| {
+        init(cx);
+        let active = Rc::new(std::cell::OnceCell::new());
+        let owner = active.clone();
+        let a = cx.open_window(WindowOptions::default(), move |w, cx| {
+            let (host, stack) = OverlayHost::new(w, cx);
+            FlowDialog::new("One").open(
+                &stack,
+                cx.focus_handle(),
+                move |flow, _, _| {
+                    let _ = owner.set(flow);
+                    div()
+                },
+                w,
+                cx,
+            );
+            cx.new(|cx| Root::new(host, w, cx))
+        });
+        let b = cx.open_window(WindowOptions::default(), |_, cx| {
+            cx.new(|_| View(Box::new(|_, _| div().into_any_element())))
+        });
+        cx.spawn(async move |cx| {
+            let a = gpui::AnyWindowHandle::from(a.await.unwrap());
+            let b = gpui::AnyWindowHandle::from(b.await.unwrap());
+            a.update(cx, |_, w, cx| draw(w, cx)).unwrap();
+            b.update(cx, |_, w, cx| {
+                let own = cx.focus_handle();
+                own.focus(w, cx);
+                active.get().unwrap().push("Other", w, cx);
+                assert!(own.is_focused(w));
+                active.get().unwrap().finish(w, cx);
+            })
+            .unwrap();
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}

@@ -49,7 +49,11 @@ impl Spring {
             self.velocity += force * h / mass;
             self.value += self.velocity * h;
         }
-        if (self.value - target).abs() < 0.001 && self.velocity.abs() < 0.02 {
+        // Near large coordinates a substep can round back to the same f32.
+        let tolerance = (target.abs() * f32::EPSILON * 10.).max(0.001);
+        if (self.value - target).abs() < tolerance
+            && self.velocity.abs() < 0.02_f32.max(10. * tolerance)
+        {
             self.set(target);
             return false;
         }
@@ -108,5 +112,20 @@ mod tests {
         assert!(!spring.press(true, 0.016, true));
         assert_eq!((spring.value, spring.velocity), (0., 0.));
         assert!(!spring.press(false, 0.016, false));
+    }
+
+    #[test]
+    fn settles_at_large_pixel_coordinates() {
+        let mut spring = Spring {
+            value: 2100. - 1. / 512.,
+            velocity: 0.,
+        };
+        for _ in 0..300 {
+            if !spring.step(2100., 0.016, 350., 35., 1.) {
+                break;
+            }
+        }
+        assert_eq!(spring.value, 2100.);
+        assert_eq!(spring.velocity, 0.);
     }
 }

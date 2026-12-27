@@ -91,6 +91,8 @@ impl Input {
         self
     }
 
+    /// Removes the field from Tab traversal. The native editor clears undo
+    /// and redo when disabled. Keep it live during snapshot saves.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -281,7 +283,7 @@ impl RenderOnce for Input {
         let state = self.state.read(cx);
         let editor = &state.editor;
         let theme = self.theme;
-        let focus = state.focus_handle(cx);
+        let focus = state.focus_handle(cx).tab_stop(!self.disabled);
         let focused = focus.is_focused(window) && !self.disabled;
         let presentation = editor.read(cx).presentation();
         let masked = presentation.is_masked();
@@ -545,6 +547,8 @@ impl Textarea {
         self
     }
 
+    /// Removes the field from Tab traversal. The native editor clears undo
+    /// and redo when disabled. Keep it live during snapshot saves.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -637,7 +641,7 @@ impl RenderOnce for Textarea {
         });
         let state = self.state.read(cx);
         let editor = &state.editor;
-        let focus = state.focus_handle(cx);
+        let focus = state.focus_handle(cx).tab_stop(!self.disabled);
         let theme = self.theme;
         let focused = focus.is_focused(window) && !self.disabled;
         let compact = window.viewport_size().width < px(768.);

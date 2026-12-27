@@ -149,9 +149,20 @@ impl<const ALERT: bool> Modal<ALERT> {
                             target.focus(window, cx);
                         } else {
                             panel.focus(window, cx);
-                            window.focus_next(cx);
-                            if !panel.contains_focused(window, cx) {
-                                cancel.focus(window, cx);
+                            // Tab groups in stacked dialogs can share their sort
+                            // index. Skip the earlier panels for at most one cycle.
+                            let mut visited = Vec::new();
+                            loop {
+                                window.focus_next(cx);
+                                if panel.contains_focused(window, cx) {
+                                    break;
+                                }
+                                let focused = window.focused(cx);
+                                if visited.contains(&focused) {
+                                    cancel.focus(window, cx);
+                                    break;
+                                }
+                                visited.push(focused);
                             }
                         }
                     });

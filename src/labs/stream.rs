@@ -772,7 +772,11 @@ struct Timeline {
     initial: bool,
 }
 
-type RunRow = (ElementId, Option<AgentStepState>, AnyElement);
+enum RunBody {
+    Content(AnyElement),
+    Tool(Box<AgentStep>),
+}
+type RunRow = (ElementId, Option<AgentStepState>, RunBody);
 
 impl Timeline {
     fn new() -> Self {
@@ -1003,23 +1007,29 @@ impl AgentRun {
 
     pub fn message(mut self, id: impl Into<ElementId>, content: impl IntoElement) -> Self {
         self.last_is_prose = true;
-        self.rows
-            .push((id.into(), None, content.into_any_element()));
+        self.rows.push((
+            id.into(),
+            None,
+            RunBody::Content(content.into_any_element()),
+        ));
         self
     }
     pub fn thinking(mut self, mut step: AgentStep) -> Self {
         step.theme = self.theme;
         self.last_is_prose = false;
-        self.rows
-            .push((step.id.clone(), None, step.into_any_element()));
+        self.rows.push((
+            step.id.clone(),
+            None,
+            RunBody::Content(step.into_any_element()),
+        ));
         self
     }
     pub fn tool(mut self, status: AgentStepState, mut step: AgentStep) -> Self {
         step.theme = self.theme;
-        step.header_height = self.node_size;
+
         self.last_is_prose = false;
         self.rows
-            .push((step.id.clone(), Some(status), step.into_any_element()));
+            .push((step.id.clone(), Some(status), RunBody::Tool(Box::new(step))));
         self
     }
     pub fn tail(mut self, content: impl IntoElement) -> Self {
@@ -1051,6 +1061,13 @@ impl RenderOnce for AgentRun {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (id, status, content))| {
+                        let content = match content {
+                            RunBody::Content(el) => el,
+                            RunBody::Tool(mut step) => {
+                                step.header_height = self.node_size;
+                                (*step).into_any_element()
+                            }
+                        };
                         let row = &timeline.rows[&id];
                         let progress = row.progress(tip);
                         let opacity = if status.is_some() {
@@ -1115,7 +1132,11 @@ mod run_motion_tests {
     use super::*;
 
     fn row(id: &'static str, status: Option<AgentStepState>) -> RunRow {
-        (id.into(), status, div().into_any_element())
+        (
+            id.into(),
+            status,
+            RunBody::Content(div().into_any_element()),
+        )
     }
 
     #[test]
@@ -1244,6 +1265,18 @@ struct Follow {
 }
 
 impl Follow {
+    fn return_distance(&mut self, now: Instant, reduced: bool) -> Option<f32> {
+        self.returning.and_then(|(start, distance)| {
+            let progress = now.duration_since(start).as_secs_f32() / 0.18;
+            if reduced || progress >= 1. {
+                self.returning = None;
+                None
+            } else {
+                Some(distance * (1. - motion::cubic_bezier(progress, [0.5, 0.33, 0., 0.])))
+            }
+        })
+    }
+
     fn interrupt(&mut self, cx: &mut gpui::Context<Self>) {
         self.returning = None;
         self.flight = None;
@@ -2108,17 +2141,12 @@ impl RenderOnce for AgentChat {
             if jump && !following(distance) && !reduced {
                 s.returning = Some((now, distance.min(f32::from(scroll.bounds().size.height)).min(1500.)));
             }
-            let returning = s.returning.map(|(start, distance)| {
-                let progress = start.elapsed().as_secs_f32() / 0.18;
-                if reduced || progress >= 1. {
-                    s.returning = None;
-                    0.
-                } else {
-                    window.request_animation_frame();
-                    distance * (1. - motion::cubic_bezier(progress, [0.5, 0.33, 0., 0.]))
-                }
-            });
-            let jump = jump || anchor.is_none() || returning.is_some();
+            // Keep the jump intent for the last frame, but settle against
+            // the post-layout maximum rather than the previous frame's height.
+            let jump = jump || anchor.is_none() || s.returning.is_some();
+            let returning=s.return_distance(now,reduced);
+            if s.returning.is_some(){window.request_animation_frame();}
+
             let follow = restored.is_none() && (jump || following(distance));
             if follow {
                 // Let small trackpad deltas accumulate across frames. Snapping
@@ -2531,5 +2559,21 @@ mod tests {
         let next = chat.metadata(4, div()).turn(5, div());
         assert_eq!(state.update_unread(&next.rows, 3, false), 2);
         assert_eq!(state.update_unread(&next.rows, 5, true), 0);
+    }
+
+    #[test]
+    fn finished_jump_uses_new_layout() {
+        let start = Instant::now();
+        for (elapsed, reduced) in [(180, false), (30, true)] {
+            let mut follow = Follow {
+                returning: Some((start, 240.)),
+                ..Default::default()
+            };
+            assert_eq!(
+                follow.return_distance(start + std::time::Duration::from_millis(elapsed), reduced),
+                None
+            );
+            assert!(follow.returning.is_none());
+        }
     }
 }

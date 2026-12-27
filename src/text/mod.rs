@@ -219,10 +219,17 @@ macro_rules! field {
                 window: &mut Window,
                 cx: &mut Context<Self>,
             ) {
+                let value = value.into();
+                // Match the single-line editor before comparing or deferring an echo.
+                let value = if !$multiline && value.contains(['\n', '\r', '\t']) {
+                    SharedString::from(value.replace(['\n', '\r', '\t'], ""))
+                } else {
+                    value
+                };
                 if let Some(value) = replacement(
                     &self.value(cx),
                     self.is_composing(cx),
-                    value.into(),
+                    value,
                     &mut self.pending,
                 ) {
                     self.editor

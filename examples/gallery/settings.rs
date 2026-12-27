@@ -1,4 +1,4 @@
-//! The demo simulates a save locally. Only a successful attempt replaces the saved data.
+// The demo simulates a save locally. Only a successful attempt replaces the saved data.
 use charlotte_gpui::{
     Button, ButtonSize, ButtonVariant, Card, CheckState, Checkbox, ControlSize, Input, InputState,
     Switch, TextEvent, Textarea, TextareaState, Theme,
@@ -230,15 +230,9 @@ impl Render for Settings {
                             .label("Display name")
                             .required(true)
                             .hint("Choose a name for your profile.")
-                            .disabled(busy)
                             .validate(validate_name),
                     )
-                    .child(
-                        Textarea::new("bio", &self.bio)
-                            .theme(t)
-                            .label("Bio")
-                            .disabled(busy),
-                    )
+                    .child(Textarea::new("bio", &self.bio).theme(t).label("Bio"))
                     .child(
                         Switch::new("notifications")
                             .theme(t)

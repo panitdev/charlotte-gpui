@@ -1100,8 +1100,12 @@ impl Panel {
                         .size(ButtonSize::Sm)
                         .variant(ButtonVariant::Ghost)
                         .full_width(true)
-                        .aria_label("Back")
-                        .label(if rail { "←" } else { "←  Back" })
+                        .aria_label(crate::LabelKey::Back.text(cx))
+                        .label(if rail {
+                            "←".to_owned()
+                        } else {
+                            format!("←  {}", crate::LabelKey::Back.text(cx))
+                        })
                         .on_click(move |_, w, cx| back(next.clone(), w, cx)),
                 )
                 .when(!rail, |d| {
@@ -1558,11 +1562,15 @@ impl RenderOnce for Sidebar {
                         .size(ButtonSize::Sm)
                         .full_width(true)
                         .aria_label(if rail {
-                            "Expand sidebar"
+                            crate::LabelKey::ExpandSidebar.text(cx)
                         } else {
-                            "Collapse sidebar"
+                            crate::LabelKey::CollapseSidebar.text(cx)
                         })
-                        .label(if rail { "»" } else { "«  Collapse" })
+                        .label(if rail {
+                            "»".to_owned()
+                        } else {
+                            format!("«  {}", crate::LabelKey::Collapse.text(cx))
+                        })
                         .on_click(move |_, w, cx| change(state.clone(), w, cx)),
                 )
             })

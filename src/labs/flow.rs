@@ -266,7 +266,7 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
                                 .theme(t)
                                 .size(ButtonSize::Sm)
                                 .variant(ButtonVariant::Ghost)
-                                .label("‹ Back")
+                                .label(format!("‹ {}", crate::LabelKey::Back.text(cx)))
                                 .on_click(move |_, w, c| back.back(w, c)),
                         )
                     })
@@ -283,7 +283,7 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
                                 .theme(t)
                                 .size(ButtonSize::IconSm)
                                 .variant(ButtonVariant::Ghost)
-                                .aria_label("Close")
+                                .aria_label(crate::LabelKey::Close.text(cx))
                                 .label("×")
                                 .on_click(move |_, w, c| close.finish(w, c)),
                         )

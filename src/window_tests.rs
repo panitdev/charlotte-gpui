@@ -627,3 +627,26 @@ fn after_events(w: &Window, cx: &mut App, check: impl FnOnce(&mut Window, &mut A
         w.defer(cx, move |w, cx| w.defer(cx, check))
     });
 }
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn label_overrides_fall_back_to_english() {
+    run(
+        |_, cx| {
+            assert_eq!(LabelKey::Menu.text(cx).as_ref(), "Menu");
+            set_labels(cx, |key| match key {
+                LabelKey::Menu => Some("메뉴".into()),
+                #[cfg(feature = "labs")]
+                LabelKey::NewReplies(n) => Some(format!("새 답변 {n}개").into()),
+                _ => None,
+            });
+            Box::new(|_, _| div().into_any_element())
+        },
+        |_, cx| {
+            assert_eq!(LabelKey::Menu.text(cx).as_ref(), "메뉴");
+            assert_eq!(LabelKey::Cancel.text(cx).as_ref(), "Cancel");
+            #[cfg(feature = "labs")]
+            assert_eq!(LabelKey::NewReplies(3).text(cx).as_ref(), "새 답변 3개");
+        },
+    );
+}

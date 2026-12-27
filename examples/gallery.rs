@@ -8,6 +8,8 @@ use gpui::{
 
 #[path = "gallery/glass.rs"]
 mod glass;
+#[path = "gallery/korean.rs"]
+mod korean;
 use glass::GlassDemo;
 #[path = "gallery/settings.rs"]
 mod settings;
@@ -369,6 +371,9 @@ impl Render for Gallery {
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         charlotte_gpui::init(cx);
+        if std::env::var_os("CHARLOTTE_KO").is_some() {
+            charlotte_gpui::set_labels(cx, korean::translate);
+        }
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

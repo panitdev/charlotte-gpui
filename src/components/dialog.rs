@@ -27,7 +27,7 @@ pub struct Modal<const ALERT: bool> {
     initial_focus: Option<FocusHandle>,
     dismiss_outside: bool,
     show_close: bool,
-    cancel: SharedString,
+    cancel: Option<SharedString>,
     confirm: Option<(SharedString, Rc<Action>)>,
     destructive: bool,
 }
@@ -72,7 +72,7 @@ impl<const ALERT: bool> Modal<ALERT> {
             initial_focus: None,
             dismiss_outside: !ALERT,
             show_close: !ALERT,
-            cancel: "Cancel".into(),
+            cancel: None,
             confirm: None,
             destructive: false,
         }
@@ -89,7 +89,7 @@ impl<const ALERT: bool> Modal<ALERT> {
     }
 
     pub fn cancel_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.cancel = label.into();
+        self.cancel = Some(label.into());
         self
     }
 
@@ -216,7 +216,11 @@ impl<const ALERT: bool> Modal<ALERT> {
                 let title = self.title.clone();
                 let description = self.description.clone();
                 let theme = self.theme;
-                let cancel_label = self.cancel.clone();
+                let cancel_text = self
+                    .cancel
+                    .clone()
+                    .unwrap_or_else(|| crate::LabelKey::Cancel.text(cx));
+                let cancel_label = cancel_text.clone();
                 let confirm_label = self.confirm.as_ref().map(|(label, _)| label.clone());
                 let destructive = self.destructive;
                 let surface = div()
@@ -357,7 +361,7 @@ impl<const ALERT: bool> Modal<ALERT> {
                             .p_6()
                             .child(header)
                             .when_some(self.body.as_ref(), |el, body| el.child(body(window, cx)))
-                            .child(self.footer(sheet, &cancel, &owner, layer)),
+                            .child(self.footer(cancel_text, sheet, &cancel, &owner, layer)),
                     )
                     .when(self.show_close, |el| {
                         el.child(
@@ -366,7 +370,7 @@ impl<const ALERT: bool> Modal<ALERT> {
                                     .size(ButtonSize::IconXs)
                                     .variant(ButtonVariant::Ghost)
                                     .theme(self.theme)
-                                    .aria_label("Close")
+                                    .aria_label(crate::LabelKey::Close.text(cx))
                                     .label("×")
                                     .on_click(close(&owner, layer, None)),
                             ),
@@ -399,6 +403,7 @@ impl<const ALERT: bool> Modal<ALERT> {
 
     fn footer(
         &self,
+        cancel_text: SharedString,
         sheet: bool,
         cancel: &FocusHandle,
         stack: &OverlayStack,
@@ -414,7 +419,7 @@ impl<const ALERT: bool> Modal<ALERT> {
                 Button::new("cancel")
                     .theme(self.theme)
                     .size(ButtonSize::Sm)
-                    .label(self.cancel.clone())
+                    .label(cancel_text)
                     .variant(ButtonVariant::Outline)
                     .full_width(sheet)
                     .track_focus(cancel)

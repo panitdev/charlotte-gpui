@@ -125,7 +125,7 @@ impl TableColumn {
         }
     }
 
-    fn heading(&mut self, index: usize, count: usize, t: Theme) -> impl IntoElement {
+    fn heading(&mut self, index: usize, count: usize, t: Theme, cx: &App) -> impl IntoElement {
         let cell = self
             .cell(index, count)
             .id(index)
@@ -141,9 +141,9 @@ impl TableColumn {
         };
         let current = self.direction;
         let (arrow, description) = match current {
-            Some(SortDirection::Ascending) => ("↑", "Sorted ascending"),
-            Some(SortDirection::Descending) => ("↓", "Sorted descending"),
-            None => ("↕", "Unsorted"),
+            Some(SortDirection::Ascending) => ("↑", crate::LabelKey::SortedAscending.text(cx)),
+            Some(SortDirection::Descending) => ("↓", crate::LabelKey::SortedDescending.text(cx)),
+            None => ("↕", crate::LabelKey::Unsorted.text(cx)),
         };
         cell.child(
             div()
@@ -324,7 +324,7 @@ impl RenderOnce for Table {
                 self.columns
                     .iter_mut()
                     .enumerate()
-                    .map(|(index, col)| col.heading(index, count, t)),
+                    .map(|(index, col)| col.heading(index, count, t, cx)),
             );
         let body = div().id("body").when_some(self.sticky, |body, height| {
             body.max_h(height).overflow_y_scroll()
@@ -336,25 +336,31 @@ impl RenderOnce for Table {
                 .when(!last || !framed, |el| el.border_b_1().border_color(border))
         };
         let body = if let Some(rows) = self.loading {
-            body.aria_label("Loading").children((0..rows).map(|r| {
-                line(r + 1 == rows).children(self.columns.iter().enumerate().map(|(c, col)| {
-                    let width = [0.6, 0.4, 0.8, 0.5][(r + c) % 4];
-                    col.cell(c, count).child(
-                        div()
-                            .w(relative(width))
-                            .max_w(px(160.))
-                            .h(px(12.))
-                            .rounded_full()
-                            .bg(t.muted_foreground.opacity(0.15)),
-                    )
+            body.aria_label(crate::LabelKey::Loading.text(cx))
+                .children((0..rows).map(|r| {
+                    line(r + 1 == rows).children(self.columns.iter().enumerate().map(|(c, col)| {
+                        let width = [0.6, 0.4, 0.8, 0.5][(r + c) % 4];
+                        col.cell(c, count).child(
+                            div()
+                                .w(relative(width))
+                                .max_w(px(160.))
+                                .h(px(12.))
+                                .rounded_full()
+                                .bg(t.muted_foreground.opacity(0.15)),
+                        )
+                    }))
                 }))
-            }))
         } else if self.rows.is_empty() {
             body.child(
-                div().flex().flex_col().items_center().py_10().px_4().child(
-                    self.empty
-                        .unwrap_or_else(|| "Nothing here yet".into_any_element()),
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .py_10()
+                    .px_4()
+                    .child(self.empty.unwrap_or_else(|| {
+                        crate::LabelKey::EmptyTable.text(cx).into_any_element()
+                    })),
             )
         } else {
             let len = self.rows.len();

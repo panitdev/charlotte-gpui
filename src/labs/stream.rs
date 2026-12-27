@@ -837,7 +837,7 @@ impl AgentStepState {
     }
 }
 
-fn rail(row: &RowMotion, t: Theme, size: f32, progress: f32, now: f32) -> gpui::Div {
+fn rail(row: &RowMotion, t: Theme, size: f32, progress: f32, now: f32, cx: &App) -> gpui::Div {
     let close = row.close.at(now);
     let status = row.status;
     let width = 2.;
@@ -857,10 +857,10 @@ fn rail(row: &RowMotion, t: Theme, size: f32, progress: f32, now: f32) -> gpui::
     );
     if let Some(status) = status {
         let label = match status {
-            AgentStepState::Pending => "Pending",
-            AgentStepState::Running => "Running",
-            AgentStepState::Success => "Success",
-            AgentStepState::Error => "Error",
+            AgentStepState::Pending => crate::LabelKey::Pending.text(cx),
+            AgentStepState::Running => crate::LabelKey::Running.text(cx),
+            AgentStepState::Success => crate::LabelKey::Success.text(cx),
+            AgentStepState::Error => crate::LabelKey::Error.text(cx),
         };
         let elapsed = now - row.changed;
         let stroke = status.stroke(t);
@@ -1061,7 +1061,7 @@ impl RenderOnce for AgentRun {
                         if lag && measured.is_some_and(|h| now < h.end) {
                             window.request_animation_frame();
                         }
-                        let gutter = rail(row, t, self.node_size, progress, now)
+                        let gutter = rail(row, t, self.node_size, progress, now, cx)
                             .absolute()
                             .top_0()
                             .left_0()
@@ -1486,6 +1486,8 @@ fn dots(t: Theme, typing: f32, answer: Option<f32>) -> gpui::Div {
 }
 
 struct ReplyFrame {
+    thinking_label: SharedString,
+    responding_label: SharedString,
     t: Theme,
     ms: f32,
     fresh: bool,
@@ -1497,6 +1499,8 @@ struct ReplyFrame {
 impl ReplyFrame {
     fn render(self, shown: SharedString, highlights: WordHighlights) -> gpui::Div {
         let Self {
+            thinking_label,
+            responding_label,
             t,
             ms,
             fresh,
@@ -1577,7 +1581,7 @@ impl ReplyFrame {
                     .line_height(px(20.))
                     .whitespace_nowrap()
                     .opacity(0.)
-                    .child("Thinking"),
+                    .child(thinking_label.clone()),
             );
             shell = shell.child(
                 div()
@@ -1592,7 +1596,7 @@ impl ReplyFrame {
                     .when(measuring, |el| {
                         el.w(px((width - 52.).max(0.) * mix(0.35, 1., uncover)))
                     })
-                    .child("Thinking"),
+                    .child(thinking_label.clone()),
             );
         } else {
             if responding && typing < 320. {
@@ -1627,7 +1631,7 @@ impl ReplyFrame {
                 content = content.child(
                     div()
                         .id("responding")
-                        .aria_label("Responding")
+                        .aria_label(responding_label)
                         .w(px(30.))
                         .h(px(20.)),
                 );
@@ -1641,7 +1645,7 @@ impl ReplyFrame {
                             .line_height(px(20.))
                             .text_color(t.muted_foreground)
                             .opacity(1. - motion::cubic_bezier(typing / 125., EASE_OUT))
-                            .child("Thinking"),
+                            .child(thinking_label.clone()),
                     );
                 }
             } else {
@@ -1721,9 +1725,10 @@ impl TurnMotion {
         text: Option<SharedString>,
         streaming: bool,
         ms: f32,
-        reduced: bool,
+        cx: &App,
         window: &mut Window,
     ) -> AnyElement {
+        let reduced = cx.reduce_motion();
         let fresh = self.start.is_some();
         let delay = text
             .as_ref()
@@ -1743,6 +1748,8 @@ impl TurnMotion {
                 * 1000.
         };
         let frame = ReplyFrame {
+            thinking_label: crate::LabelKey::Thinking.text(cx),
+            responding_label: crate::LabelKey::Responding.text(cx),
             t,
             ms,
             fresh,
@@ -1792,7 +1799,7 @@ impl RenderOnce for ChatTurn {
             ..Default::default()
         });
         let reduced = cx.reduce_motion();
-        let (progress, height, body) = state.update(cx, |s, _| {
+        let (progress, height, body) = state.update(cx, |s, cx| {
             if reduced {
                 s.start = None;
             }
@@ -1804,7 +1811,7 @@ impl RenderOnce for ChatTurn {
             let body = match self.body {
                 ChatBody::Custom(content) => content,
                 ChatBody::Reply(text, streaming) => {
-                    s.reply(self.theme, text, streaming, ms, reduced, window)
+                    s.reply(self.theme, text, streaming, ms, cx, window)
                 }
                 ChatBody::Prompt(..) => unreachable!(),
             };
@@ -1924,7 +1931,6 @@ impl AgentChat {
         self.stop = Some(
             Button::new("stop")
                 .label("□")
-                .aria_label("Stop")
                 .size(ButtonSize::IconSm)
                 .theme(self.theme)
                 .variant(ButtonVariant::Outline)
@@ -2162,9 +2168,9 @@ impl RenderOnce for AgentChat {
                                 .size(ButtonSize::Sm)
                                 .variant(ButtonVariant::Outline)
                                 .label(if count == 0 {
-                                    "↓  Jump to latest".to_owned()
+                                    format!("↓  {}", crate::LabelKey::JumpToLatest.text(cx))
                                 } else {
-                                    format!("↓  New replies ({count})")
+                                    format!("↓  {}", crate::LabelKey::NewReplies(count).text(cx))
                                 })
                                 .on_click(move |_, _, cx| {
                                     jump.update(cx, |s, cx| {
@@ -2189,7 +2195,9 @@ impl RenderOnce for AgentChat {
         panel = panel.child(viewport);
         if let Some(Composer { draft, send }) = self.composer {
             let sending = self.sending;
-            let stop = self.stop;
+            let stop = self
+                .stop
+                .map(|button| button.aria_label(crate::LabelKey::Stop.text(cx)));
             let disabled = sending || draft.read(cx).value(cx).trim().is_empty();
             let editor_draft = draft.clone();
             let measure = state.clone();

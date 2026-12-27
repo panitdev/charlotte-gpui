@@ -72,7 +72,7 @@ impl ComposerView {
             .child(
                 Textarea::new(editor)
                     .with_size(Size::Small)
-                    .aria_label("Message the agent")
+                    .aria_label(crate::LabelKey::Message.text(cx))
                     .appearance(false)
                     .bordered(false)
                     .text_color(theme.foreground)
@@ -127,7 +127,7 @@ impl ComposerView {
                 Button::new("send")
                     .theme(theme)
                     .size(ButtonSize::IconSm)
-                    .aria_label("Send")
+                    .aria_label(crate::LabelKey::Send.text(cx))
                     .icon(arrow)
                     .disabled(disabled)
                     .on_click(move |_, w, c| submit(w, c)),

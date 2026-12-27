@@ -63,7 +63,7 @@ impl Menu {
 #[derive(IntoElement)]
 pub struct DropdownMenu {
     menu: Menu,
-    label: SharedString,
+    label: Option<SharedString>,
     variant: ButtonVariant,
     size: ButtonSize,
 }
@@ -72,7 +72,7 @@ impl DropdownMenu {
     pub fn new(id: impl Into<ElementId>, stack: OverlayStack) -> Self {
         Self {
             menu: Menu::new(id, stack),
-            label: "Menu".into(),
+            label: None,
             variant: ButtonVariant::Outline,
             size: ButtonSize::Default,
         }
@@ -90,7 +90,7 @@ impl DropdownMenu {
         self
     }
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
-        self.label = label.into();
+        self.label = Some(label.into());
         self
     }
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
@@ -130,7 +130,7 @@ pub struct Select {
     menu: Menu,
     value: Option<SharedString>,
     default_value: Option<SharedString>,
-    placeholder: SharedString,
+    placeholder: Option<SharedString>,
     on_change: Option<Change>,
     size: ControlSize,
     invalid: bool,
@@ -142,7 +142,7 @@ impl Select {
             menu: Menu::new(id, stack),
             value: None,
             default_value: None,
-            placeholder: "Select".into(),
+            placeholder: None,
             on_change: None,
             size: ControlSize::Default,
             invalid: false,
@@ -169,7 +169,7 @@ impl Select {
         self
     }
     pub fn placeholder(mut self, label: impl Into<SharedString>) -> Self {
-        self.placeholder = label.into();
+        self.placeholder = Some(label.into());
         self
     }
     pub fn value(mut self, value: impl Into<SharedString>) -> Self {
@@ -396,7 +396,7 @@ impl RenderOnce for DropdownMenu {
             .theme(trigger.menu.theme)
             .variant(self.variant)
             .size(self.size)
-            .label(self.label)
+            .label(self.label.unwrap_or_else(|| crate::LabelKey::Menu.text(cx)))
             .disabled(trigger.menu.disabled)
             .track_focus(&trigger.focus)
             .when(!icon, |el| {
@@ -425,7 +425,13 @@ impl RenderOnce for Select {
             .entries
             .iter()
             .find(|item| item.matches(trigger.selected.as_ref()));
-        let label = selected.map_or(self.placeholder, |item| item.label.clone());
+        let label = selected.map_or_else(
+            || {
+                self.placeholder
+                    .unwrap_or_else(|| crate::LabelKey::Select.text(cx))
+            },
+            |item| item.label.clone(),
+        );
         let expanded = trigger.expanded(window, cx);
         let active = expanded || trigger.focus.is_focused(window);
         let tint = if active { t.primary } else { t.destructive };

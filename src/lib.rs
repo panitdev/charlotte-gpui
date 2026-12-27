@@ -2,6 +2,8 @@
 
 pub mod components;
 mod glass;
+mod labels;
+pub use labels::{LabelKey, set_labels};
 pub mod motion;
 pub mod overlay;
 pub mod text;

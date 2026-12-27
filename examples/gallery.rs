@@ -14,17 +14,26 @@ use settings::Settings;
 #[path = "gallery/overlays.rs"]
 mod overlays;
 use overlays::Overlays;
+#[cfg(feature = "labs")]
+#[path = "gallery/ambient.rs"]
+mod ambient;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Settings,
     Components,
     Overlays,
+    #[cfg(feature = "labs")]
+    Labs,
 }
 
 struct Gallery {
     settings: Entity<Settings>,
     page: Page,
+    #[cfg(feature = "labs")]
+    lab: usize,
+    #[cfg(feature = "labs")]
+    ambient: Entity<ambient::Ambient>,
     host: Entity<OverlayHost>,
     overlays: Entity<Overlays>,
     glass: Entity<GlassDemo>,
@@ -92,6 +101,8 @@ impl Render for Gallery {
                                     (Page::Settings, "Settings"),
                                     (Page::Components, "Components"),
                                     (Page::Overlays, "Overlays"),
+                                    #[cfg(feature = "labs")]
+                                    (Page::Labs, "Labs"),
                                 ]
                                 .into_iter()
                                 .map(|(page, label)| {
@@ -128,6 +139,11 @@ impl Render for Gallery {
                                             Theme::light()
                                         };
                                         palette.apply(cx);
+                                        #[cfg(feature = "labs")]
+                                        this.ambient.update(cx, |page, cx| {
+                                            page.theme = palette;
+                                            cx.notify();
+                                        });
                                         this.overlays.update(cx, |overlays, cx| {
                                             overlays.theme = palette;
                                             cx.notify();
@@ -276,6 +292,33 @@ impl Render for Gallery {
                         .child(self.glass.clone()),
                 )
             });
+        #[cfg(feature = "labs")]
+        let content = content.when(self.page == Page::Labs, |el| {
+            el.child(
+                row()
+                    .mt_5()
+                    .mb_3()
+                    .children(["Ambient"].into_iter().enumerate().map(|(index, title)| {
+                        Button::new(("labs-tab", index))
+                            .theme(t)
+                            .label(title)
+                            .size(Size::Sm)
+                            .variant(if index == self.lab {
+                                Variant::Outline
+                            } else {
+                                Variant::Ghost
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.lab = index;
+                                cx.notify();
+                            }))
+                    })),
+            )
+            .child(match self.lab {
+                0 => self.ambient.clone().into_any_element(),
+                _ => unreachable!(),
+            })
+        });
         div()
             .relative()
             .size_full()
@@ -311,6 +354,10 @@ fn main() {
                     settings: cx.new(|cx| Settings::new(window, cx)),
                     page: Page::Settings,
                     host,
+                    #[cfg(feature = "labs")]
+                    lab: 0,
+                    #[cfg(feature = "labs")]
+                    ambient: cx.new(|cx| ambient::Ambient::new(stack.clone(), window, cx)),
                     overlays: cx.new(|cx| Overlays::new(stack, window, cx)),
                     glass: cx.new(GlassDemo::new),
                     dark: false,

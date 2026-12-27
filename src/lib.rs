@@ -18,7 +18,7 @@ pub use theme::Theme;
 
 /// Experimental components available with the `labs` feature.
 #[cfg(feature = "labs")]
-pub mod labs {}
+pub mod labs;
 
 /// Wrap the top-level view in this root to provide keyboard navigation and editor services.
 pub use gpui_component::Root;

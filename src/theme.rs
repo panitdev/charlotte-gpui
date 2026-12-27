@@ -159,6 +159,34 @@ impl Theme {
         }
     }
 
+    /// Sync app-wide editor colors when the app changes its palette.
+    /// Call outside render. The underlying editing engine shares a global theme.
+    pub fn apply(self, cx: &mut gpui::App) {
+        use gpui_component::{Theme as EditorTheme, ThemeMode};
+        let mode = if self.is_dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        if EditorTheme::global(cx).mode != mode {
+            EditorTheme::change(mode, None, cx);
+        }
+        EditorTheme::update(cx, |theme| {
+            let colors = &mut theme.colors;
+            colors.background = self.background;
+            colors.foreground = self.foreground;
+            colors.primary = self.primary;
+            colors.primary_foreground = self.primary_foreground;
+            colors.muted = self.muted;
+            colors.muted_foreground = self.muted_foreground;
+            colors.caret = self.foreground;
+            colors.selection = self.primary.opacity(0.20);
+            colors.border = self.border;
+            colors.input = self.input;
+            colors.ring = self.ring;
+        });
+    }
+
     pub fn focus_ring(&self, destructive: bool) -> BoxShadow {
         let color = if destructive {
             self.destructive

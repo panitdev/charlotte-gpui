@@ -3,12 +3,26 @@
 pub mod components;
 pub mod glass;
 pub mod motion;
+pub mod text;
 pub mod theme;
 
-pub use components::{Button, ButtonSize, ButtonVariant, Card, CardHeader, Label};
-pub use components::{CheckState, Checkbox, Switch, ToggleSize};
+pub use components::{
+    Button, ButtonSize, ButtonVariant, Card, CardHeader, CheckState, Checkbox, Input, Label,
+    Switch, Textarea, ToggleSize,
+};
+pub use text::{TextEvent, TextState};
 pub use theme::Theme;
 
 /// Experimental components available with the `labs` feature.
 #[cfg(feature = "labs")]
 pub mod labs {}
+
+/// Wrap the top-level view in this root to provide keyboard navigation and editor services.
+pub use gpui_component::Root;
+
+/// Call once at startup before constructing text fields. Apps already initializing
+/// gpui-component can skip this and call `Theme::apply` directly.
+pub fn init(cx: &mut gpui::App) {
+    gpui_component::init(cx);
+    Theme::light().apply(cx);
+}

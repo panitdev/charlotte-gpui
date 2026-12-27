@@ -1,0 +1,64 @@
+# React 비교 기준
+
+원본은 `../charlotte`의 `d6ab9370316f42ff865992efc5c235ecc53370a6`이다. 동작과 기본값은 `packages/*/src`, 색상은 `packages/theme/theme.css`를 따른다. 이 기록은 소스와 초기 렌더링 결과를 기준으로 한다. 브라우저와 GPUI의 실제 화면, 조작, 접근성, 프레임 시간은 아직 비교하지 않았다.
+
+## 라이트·다크 샘플
+
+[render.jsx](reference/render.jsx)는 원본 스토리와 데모를 React로 정적 렌더링하고 Storybook CSS를 포함한 HTML 두 개를 만든다. 저장소 루트에서 아래 명령을 실행한다. 원본에 해당 리비전의 의존성과 Storybook 빌드가 이미 있으면 마지막 줄만 원본 디렉터리에서 실행하면 된다. Rust 빌드에는 Bun이나 원본이 필요 없다.
+
+```sh
+cd ../charlotte
+bun install --frozen-lockfile
+bun run storybook:build
+bun - < ../charlotte-gpui/docs/reference/render.jsx
+```
+
+- `/tmp/charlotte-light.html`은 기본 토큰, `/tmp/charlotte-dark.html`은 루트의 `.dark` 토큰을 사용한다. 왼쪽은 Switch와 Button, 오른쪽은 Card, Input, Textarea, Checkbox다. Label은 연결된 컨트롤과 함께 나온다. 열 배치는 비교용이며 이벤트는 연결하지 않는다.
+- 두 화면 모두 콘텐츠 영역 **960 × 720 논리 px**, 배율 **1×**, 브라우저 확대 **100%**, 루트 **16px**로 맞춘다. Dialog는 너비 639px와 640px도 비교한다. 확대된 Switch는 `LiquidGlass` 스토리 자체의 2.5배 변환이다. 치수는 `Sizes`에서 잰다.
+- Storybook은 Geist 변수를 지정하지 않아 `ui-sans-serif, system-ui, sans-serif` 순서로 대체한다. 이 Linux 환경의 `fc-match system-ui`는 Noto Sans, `fc-match sans:lang=ko`는 Noto Sans CJK KR, `fc-match monospace`는 Noto Sans Mono다. GPUI는 `.SystemUIFont`로 시작한다. 실제 선택된 글꼴과 글자 폭 차이는 여백과 따로 기록한다.
+- 조작 비교에는 원본에서 `bun run dev`로 Storybook을 열고 [Switch / Liquid Glass](http://localhost:6006/iframe.html?id=components-switch--liquid-glass&viewMode=story)처럼 각 스토리를 단독으로 사용한다. 다크 모드는 미리보기 문서의 `html`에 `dark` 클래스를 준다.
+
+| 초기 상태 | 라이트 | 다크 |
+| --- | --- | --- |
+| 배경 / 본문 | `1` / `0.145` | `0.145` / `0.985` |
+| Card 표면 / 테두리 | `1` / `0.922` | `0.205` / `1 @ 10%` |
+| 기본 Button 배경 / 글자 | `0.205` / `0.985` | `0.922` / `0.205` |
+| Switch 켬 트랙 / 손잡이 | `0.205` / `1` | `0.922` / `0.205` |
+| Switch 끔 트랙 / 손잡이 | `0.922` / `1` | `1 @ 12%` / `0.985` |
+
+표의 수치는 무채색 `oklch(L 0 0 / alpha)`의 L과 합성 전 알파다. 다크 끔 트랙은 `--input`의 15%에 `fill-input/80`을 적용한다.
+
+## 스토리 대응표
+
+단계는 [포팅 계획](../PORTING_PLAN.md)의 갤러리 구현 목표다. 이름은 `stories/components`와 `stories/labs`의 export 이름이며 `.tsx`만 적은 항목은 `apps/docs/components/demos`에서 가져온다. 현재 표는 원본 기준만 기록한다. 포팅한 행에 갤러리 위치, 지원 범위, 자동 테스트, 수동 확인 환경과 차이를 추가한다.
+
+| 단계 | 대상 | 스토리 또는 데모 | 비교할 상태와 차이 |
+| --- | --- | --- | --- |
+| 1 | Card | card.tsx | Production, 우측 Logs, 하단 Roll back / Redeploy. 반경 14px, 패딩과 섹션 간격 24px |
+| 1 | Label | label.tsx | Marketing emails 클릭으로 처음 꺼진 Switch 토글. Switch의 WithLabel은 처음 켜짐 |
+| 1 | Button | Variants, Loading, AnimateWidth, AllSizes | 6종, 높이 32/36/40/44px, Synchronize 2초 로딩. 아이콘 전 크기, fullWidth, loadingText는 소스로 보완 |
+| 2 | Switch | Default, Sizes, LiquidGlass, Uncontrolled, Controlled, Disabled, WithLabel, WithIcons, ToggleList, RightToLeft, InForm | 외부 갱신, RTL, 40행의 0.5px 구분선, notifications 제출값 |
+| 2 | Checkbox | Default, Sizes, LiquidGlass, Indeterminate, Disabled, Invalid, InForm | 16/20px, Email만 선택 시 부모는 가로줄, newsletter 제출값 |
+| 2 | Input | AllTypes, EmailField | ops@example.com에서 도메인 삭제 후 포커스를 잃으면 오류, 재포커스 즉시 숨김. AllTypes는 빈 div를 반환하는 decorator가 있어 소스 확인 필요 |
+| 2 | Textarea | textarea.tsx | Release notes, What changed?, 최소 높이 64px, 여러 줄 편집 |
+| 3 | DropdownMenu | Default, ClickToReplaceSubmenus, NestedSelectGoesBack, CloseOnSelect, CustomBackRow, BackRowOnBottom, BackRowAuto, CustomTrigger, Selections, TriggerExpandsToMenu, TriggerExpandsToSelectedValue, TriggerWiderThanMenu, TriggerExpandsLeftAligned | 하위 메뉴에서 선택 후 뒤로 가기와 전체 닫기 구별, 트리거 너비와 정렬 |
+| 3 | Select | Default, Sizes, AlongsideInput, Grouped, Controlled, Disabled, Invalid, LongList, InForm | 키보드 탐색, 긴 목록 스크롤, 선택값과 포커스 복귀 |
+| 3 | Dialog | DestructiveConfirmation, FormDialog, BothVariants | 창 크기 변경 전후 입력 유지, 외부 클릭과 Escape |
+| 3 | ↳ AlertDialog | Default, Destructive, AsyncAction | 초기 포커스, 외부 클릭 차단, 비동기 처리 |
+| 3 | Table | Credentials, ShadcnCompatible, SortAndSelect, Density, Plain, StickyHeader, EmptyAndLoading | 정렬과 선택, 헤더 고정, 빈 상태와 로딩 |
+| 4 | ActionRow | Default, LabelOnly, Destructive, AccentIcons, Disabled, Interactive | 아이콘, 비활성, 행 클릭 |
+| 4 | Collapsible | Default, Disabled, Controlled | 외부 열림 상태 |
+| 4 | Sidebar | Default, Submenu, Links, Collapsible | 하위 탐색과 접기 |
+| 4 | CommandDrawer | Default, Nested | 중첩과 복귀 |
+| 4 | FlowDialog | Default, SingleView, NonDismissible, Mobile | 닫기 제한과 좁은 창 |
+| 4 | StreamText | stream-text.tsx | 160ms 간격의 불균등한 문자열 추가와 Replay |
+| 4 | AgentRun | States, WithMessages, Thinking, ExpansibleTools, Restored, ThinkingControlled, ThinkingStreamed, LLMStreaming, Streaming, BurstStreaming, PendingThenResolved, StreamReveal, Tail | 복원, 도구 펼치기, 스트리밍 중 재배치 |
+| 4 | AgentChat | History, JumpToLatest, Streaming, Queued, ApprovalWaiting, ApprovalSaving, Notices, ShortQuote, LongQuote, ThreadLinks, Retry, Empty, CustomLabels, Markdown | 스크롤 위치, 대기와 재시도 |
+| 4 | AmbientBackground | Default, Contained | 표시 범위, 모션 줄이기, 프레임 비용 |
+
+## Liquid Glass 판정 기준
+
+- Switch의 기본 트랙은 46 × 20px, 손잡이는 25 × 16px이며 시작점과 끝점은 x=2와 19다. 작은 트랙은 36 × 16px, 손잡이는 20 × 13px이며 x=1.5와 14.5다. RTL에서는 진행 방향을 뒤집는다.
+- 수평 이동 3px 미만은 탭이다. 한 번이라도 3px에 도달하면 드래그로 처리하며 놓을 때 손잡이 시작 좌표가 중점(10.5 또는 8)을 **넘어야** 켜진다. 후속 클릭은 무시하고 취소하면 원래 값으로 돌아간다. 끝을 넘는 이동량은 25%만 반영한다.
+- 원본 렌즈는 1.45배로 커진다. 축소를 시작하기까지 드래그 해제 90ms, 탭 200ms, 키보드 220ms, 외부 변경 240ms를 둔다. Button은 각 변에서 5px 커지며 밖에서 놓으면 취소한다. 링크에는 렌즈가 없다. 모션 줄이기에서는 양쪽 모두 렌즈를 생략한다.
+- 원본은 CSS 배경 필터와 그림자를 사용한다. 네이티브에서는 같은 입력 결과와 히트 영역을 유지하고 줄무늬, 색 경계, 설정 화면에서 느린 이동과 급반전, 복귀를 각각 비교한다. ToggleList 40행과 별개로 정지 100개 및 그중 1개 드래그의 효과 켬/끔 p95를 기록한다. 60Hz 목표는 16.7ms이며 정지 후 프레임 요청도 확인한다.

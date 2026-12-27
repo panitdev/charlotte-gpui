@@ -36,6 +36,48 @@ pub(crate) struct Motion {
 }
 
 impl Motion {
+    pub(crate) fn sync_switch(&mut self, checked: bool, initial: bool) {
+        if initial {
+            self.x.set(if checked { TRAVEL } else { 0. });
+            self.previous.0 = self.x.value;
+        } else if checked != self.checked && self.flash <= 0. {
+            self.flash = 0.24;
+        }
+        self.checked = checked;
+    }
+
+    pub(crate) fn release_switch(&mut self) -> bool {
+        self.release(false, true);
+        self.checked
+    }
+
+    pub(crate) fn progress(&self) -> f32 {
+        self.x.value / TRAVEL
+    }
+
+    pub(crate) fn paint_switch(
+        &self,
+        bounds: Bounds<Pixels>,
+        center_x: f32,
+        thumb: (f32, f32),
+        track: gpui::Hsla,
+        solid: gpui::Hsla,
+        window: &mut Window,
+    ) {
+        let dimensions = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let mut lens = Lens::new(self, false);
+        lens.width *= thumb.0 / 25.;
+        lens.height *= thumb.1 / 16.;
+        lens.center = (center_x, dimensions.1 / 2.);
+        let surface = Surface {
+            dimensions,
+            gray: 0,
+            stripes: false,
+        };
+        window.paint_quad(fill(bounds, track).corner_radii(px(dimensions.1 / 2.)));
+        lens.paint_overlay(surface, bounds, Some(track.to_rgb()), Some(solid), window);
+    }
+
     pub(crate) fn is_pressed(&self) -> bool {
         self.press.is_some()
     }
@@ -60,7 +102,7 @@ impl Motion {
             gray: 0,
             stripes: false,
         };
-        lens.paint_overlay(surface, bounds, Some(fill.to_rgb()), window);
+        lens.paint_overlay(surface, bounds, Some(fill.to_rgb()), None, window);
     }
 
     pub(crate) fn press(&mut self, start: Point<Pixels>) {
@@ -72,6 +114,18 @@ impl Motion {
     }
 
     pub(crate) fn drag(&mut self, position: Point<Pixels>, button: bool) {
+        self.drag_scaled(position, button, TRAVEL, false);
+    }
+
+    // Keep spring coordinates in default-size units while the tap threshold
+    // and rubber band distance use actual logical pixels.
+    pub(crate) fn drag_scaled(
+        &mut self,
+        position: Point<Pixels>,
+        button: bool,
+        travel: f32,
+        rtl: bool,
+    ) {
         let Some(press) = &mut self.press else { return };
         let delta = position - press.start;
         let dx = f32::from(delta.x);
@@ -80,9 +134,10 @@ impl Motion {
             self.y.set(6. * (f32::from(delta.y) / 30.).tanh());
         } else if press.dragged || dx.abs() >= 3. {
             press.dragged = true;
-            let raw = press.origin + dx;
-            let limit = raw.clamp(0., TRAVEL);
-            self.x.set(limit + 4. * ((raw - limit) / 16.).tanh());
+            let raw = press.origin * travel / TRAVEL + if rtl { -dx } else { dx };
+            let limit = raw.clamp(0., travel);
+            self.x
+                .set((limit + 4. * ((raw - limit) / 16.).tanh()) * TRAVEL / travel);
         }
     }
 
@@ -296,7 +351,13 @@ impl Lens {
             }
         }
         let tint = (surface.dimensions == BUTTON).then(|| gray(surface.gray));
-        self.paint_overlay(surface, bounds, tint, window);
+        self.paint_overlay(
+            surface,
+            bounds,
+            tint,
+            tint.is_none().then(gpui::white),
+            window,
+        );
     }
 
     fn paint_overlay(
@@ -304,6 +365,7 @@ impl Lens {
         surface: Surface,
         bounds: Bounds<Pixels>,
         tint: Option<gpui::Rgba>,
+        solid: Option<gpui::Hsla>,
         window: &mut Window,
     ) {
         let thumb = Bounds::new(
@@ -315,8 +377,7 @@ impl Lens {
             size(px(self.width), px(self.height)),
         );
         let corners = px(self.height / 2.);
-        let button = tint.is_some();
-        if button && self.mix == 0. {
+        if solid.is_none() && self.mix == 0. {
             return;
         }
         window.paint_drop_shadows(
@@ -335,17 +396,24 @@ impl Lens {
             // GPUI defers removal until this frame is no longer referenced.
             let _ = window.drop_image(image);
             if result.is_ok() {
-                return self.paint_solid(button, thumb, 1. - self.mix, window);
+                return self.paint_solid(solid, thumb, 1. - self.mix, window);
             }
         }
-        self.paint_solid(button, thumb, 1., window);
+        self.paint_solid(solid, thumb, 1., window);
     }
 
-    fn paint_solid(self, button: bool, thumb: Bounds<Pixels>, opacity: f32, window: &mut Window) {
-        if !button && opacity > 0. {
-            window.paint_quad(
-                fill(thumb, rgb(0xffffff).opacity(opacity)).corner_radii(px(self.height / 2.)),
-            );
+    fn paint_solid(
+        self,
+        solid: Option<gpui::Hsla>,
+        thumb: Bounds<Pixels>,
+        opacity: f32,
+        window: &mut Window,
+    ) {
+        if let Some(color) = solid
+            && opacity > 0.
+        {
+            window
+                .paint_quad(fill(thumb, color.opacity(opacity)).corner_radii(px(self.height / 2.)));
         }
     }
 }

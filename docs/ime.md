@@ -1,20 +1,20 @@
-# 한글 입력기 선택
+# 한글 입력과 폼 동기화
 
-2단계 Input과 Textarea는 gpui-component 1.1.0의 편집 상태를 내부에서 재사용한다. 2단계부터 gpui-component는 라이브러리 의존성이다. 편집기는 Charlotte의 `TextState`와 `TextEvent`를 통해 사용한다. `cargo run --example ime`로 단일 행 예제를 연다.
+`cargo run --locked --example ime`로 단일 행 예제와 암호 필드를 연다. 앱 시작 시 `charlotte_gpui::init(cx)`를 한 번 호출하고 창마다 최상위 뷰를 `Root::new(view, window, cx)`로 감싼다. 이미 gpui-component 1.1.0을 초기화했다면 기존 Root를 유지한다. 테마 변경 시 렌더 함수 밖에서 `Theme::apply(cx)`로 커서와 선택 영역의 색을 동기화한다.
 
-- `gpui-base 1.1.0/src/input/base/state.rs`의 `replace_and_mark_text_in_range`는 플랫폼의 UTF-16 범위를 변환하고 조합 영역과 실행 취소 단위를 관리한다. `selected_range()`는 바이트 단위다. 한글이나 이모지의 글자 수로 취급하지 않는다.
-- 조합 갱신은 `Change` 이벤트 없이도 Entity에 통지된다. 예제는 이를 관찰해 조합 상태와 선택 범위를 표시한다. 제출은 `PressEnter`에서 `is_composing()`이 거짓일 때만 처리한다.
-- 렌더링 사이에 같은 `Entity<InputState>`를 유지한다. `set_value`는 선택과 실행 취소 기록을 초기화하므로 명시적 외부 교체에만 쓴다. 예제의 ‘예시 이름 불러오기’는 같은 값과 조합 중 요청을 무시한다. 실제 폼은 조합 도중 도착한 외부 변경을 조합 종료 후 최신 앱 상태와 다시 대조한다.
-- `Input::appearance(false)`, `bordered(false)`, `focus_bordered(false)`로 외곽을 분리한다. 라벨과 테두리는 Charlotte가 소유한다. 여러 줄은 같은 기반의 `TextareaState`를 사용한다.
+## 편집 상태
 
-소스와 컴파일을 기준으로 선택했다. 실제 한글 입력기에서 조합 확정 Enter와 폼 제출이 분리되는지, 한글과 이모지를 선택한 뒤 같은 값을 다시 불렀을 때 선택이 유지되는지는 별도 확인 대상이다. Beads `cgp-eyb`로 추적한다.
+- 뷰를 만들 때 `cx.new(|cx| InputState::builder().build(window, cx))` 또는 `cx.new(|cx| TextareaState::builder().build(window, cx))`로 상태를 생성하고 같은 Entity를 보관한다. `Input`은 단일 행, `Textarea`와 `AgentChat::composer`는 여러 줄 상태만 받는다.
+- 네이티브 편집기가 플랫폼의 UTF-16 범위를 변환하고 조합 영역과 실행 취소 단위를 관리한다. `selected_range(cx)`는 UTF-8 바이트 범위다. 한글이나 이모지의 글자 수로 취급하지 않는다.
+- 편집 상태의 `value(cx)`에는 조합 중인 문자열도 들어갈 수 있다. 앱 모델에는 `TextEvent::Change`로 확정된 값만 반영한다. 조합 중 표시를 갱신하려면 Entity도 관찰한다. `is_composing(cx)`가 참이면 제출하지 않는다. IME가 먼저 확정한 뒤 같은 Enter를 전달하면 확정된 값을 한 번 제출할 수 있다.
+- 단일 행에서는 Enter로 `TextEvent::Submit`을 받는다. 여러 줄은 기본적으로 Enter로 줄을 바꾼다. `TextareaState::builder().submit_on_enter(true)`를 선택하면 Enter로 제출하고 Shift+Enter로 줄을 바꾼다. AgentChat에는 별도의 전송 콜백이 있으므로 같은 초안을 두 경로에서 제출하지 않는다.
+- `set_value`는 같은 값이면 선택과 실행 취소를 유지한다. 단일 행은 줄바꿈과 탭을 제거한 뒤 비교한다. 조합 도중 외부 값이 바뀌면 마지막 요청만 보관해 확정·취소·포커스 이탈 후 조합이 끝났을 때 적용한다. 마지막 요청이 현재 값이면 대기를 취소한다. 다른 값으로 교체하거나 필드를 비활성화하면 네이티브 실행 취소 기록이 초기화된다. [설정 폼](../examples/gallery/settings.rs)은 저장할 순간의 값을 복제하고 저장 중에도 편집을 허용한다.
+- `InputState::builder().masked(true)`는 표시를 가리고 접근성 트리에 암호 값을 제공하지 않는다. `TextEvent`의 Debug 출력은 모든 필드의 문자열을 가린다. 앱이 직접 읽는 값, 이벤트의 실제 인자와 네이티브 편집기의 실행 취소에는 원문이 필요하다. 값을 로그, 검증 오류나 힌트에 넣지 않는다. Charlotte는 별도 실행 취소 기록을 만들지 않는다.
 
+## 표시와 검증 범위
 
-## 2단계 폼 연결
+Textarea의 자동 확장은 한 줄에서 시작하며 기본 행 수 제한은 없다. 외곽 최소 높이는 64px다. `max_rows(n)`으로 자동 확장 상한을 지정하면 이후에는 내부에서 스크롤한다. 갤러리의 대화 입력창은 8줄을 지정한다. Input은 검증 배지에 스프링 전환을, 힌트와 오류에 높이·위치·불투명도 전환을 적용한다.
 
-1. 앱 시작 시 `charlotte_gpui::init(cx)`를 한 번 호출하고 최상위 뷰를 `charlotte_gpui::Root::new(view, window, cx)`로 감싼다. 이미 gpui-component를 초기화하는 앱은 기존 Root를 유지한다.
-2. 단일 행은 `TextState::input()`, 여러 줄은 `TextState::textarea()` 빌더에 초기값과 placeholder를 넣고 `build(window, cx)`로 생성한다. 뷰가 각 Entity를 보관한다. 각 빌더에 맞는 Input 또는 Textarea를 사용한다.
-3. 앱이 `TextEvent::Change`를 구독해 편집값을 받고, 한 줄에서만 발생하는 `Submit` 이벤트로 저장한다. 외부에서 `set_value`를 호출하면 조합 중인 동안 마지막 요청을 보류한다. 여러 줄은 2~8행으로 늘어난 뒤 내부 스크롤을 사용한다.
-4. 테마가 바뀌면 `Theme::apply(cx)`로 앱 전체 편집기의 커서와 선택 영역 색을 동기화한다.
+Linux Xvfb에서 네이티브 콜백으로 `Charlotte`의 `lotte`를 선택한 다음 `ㄱ`, 빈 문자열 순으로 marked text를 전달했다. 추가 확정이나 unmark 없이 편집기와 모델 모두 `Char`가 됐다. 이 순서를 실제 입력기가 보내는지는 별도 확인 대상이다. 조합 중 Enter 차단과 확정 직후 한 번 제출도 검사했다.
 
-[설정 폼 예제](../examples/gallery/settings.rs)는 앱 세션 안에서 저장과 복원을 시뮬레이션한다. HTML 입력 타입에 따른 브라우저 전용 선택기와 상태 아이콘 전환 애니메이션은 포함하지 않는다.
+X11과 Fcitx5 한글 입력기에서 릴리스 갤러리의 AgentChat에 `gksrmf`를 입력하고 Return을 한 번 눌러 `한글`이 한 번 전송되는 것을 확인했다. 연속 입력과 Shift+Enter로 두 줄을 작성한 뒤 제출하는 경우도 확인했다. XIM이 키를 전달하기 전의 플랫폼 지연은 앱에서 추정하지 않는다. Wayland와 다른 입력기, 보조 기술의 실제 읽기 순서는 Beads `cgp-eyb`에서 별도로 추적한다.

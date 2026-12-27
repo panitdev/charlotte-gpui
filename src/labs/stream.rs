@@ -14,18 +14,27 @@ use std::{
     time::Instant,
 };
 
-/// Durations in milliseconds. Set `burst_threshold` to None to always trickle.
+/// Pacing for appended text. Configure with `StreamOptions::default()` and the field builders.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct StreamOptions {
+    /// Minimum time between reveals in milliseconds, with an 8 ms floor.
     pub tick: u32,
+    /// Streaming catch-up interval in milliseconds, with a 16 ms floor.
     pub max_lag: u32,
+    /// Catch-up interval after streaming finishes in milliseconds, with a 16 ms floor.
     pub finish_lag: u32,
+    /// Minimum reveal rate in Unicode scalar values per second.
     pub min_rate: u32,
+    /// Backlog in milliseconds at the estimated arrival rate. None disables bursts.
     pub burst_threshold: Option<u32>,
+    /// Ordinary word fade duration in milliseconds.
     pub fade: u32,
+    /// Delay between consecutive word fades in milliseconds.
     pub stagger: u32,
+    /// Paragraph fade duration in milliseconds during a burst.
     pub burst_fade: u32,
+    /// Delay between consecutive paragraph fades in milliseconds during a burst.
     pub burst_stagger: u32,
 }
 
@@ -2055,7 +2064,15 @@ impl AgentChat {
         self.row(id.into(), ChatBody::Reply(text, streaming), true)
     }
     /// Enter sends, Shift+Enter inserts a newline. The callback owns submission
-    /// and can restore the cleared draft if the request fails.
+    /// and can restore the cleared draft if the request fails. The chat handles
+    /// Enter directly and never submits while the editor reports a marked range.
+    ///
+    /// ```compile_fail
+    /// use charlotte_gpui::{InputState, labs::AgentChat};
+    /// fn wrong(chat: AgentChat, editor: &gpui::Entity<InputState>) {
+    ///     chat.composer(editor, |_, _, _| {});
+    /// }
+    /// ```
     pub fn composer(
         mut self,
         draft: &Entity<TextareaState>,

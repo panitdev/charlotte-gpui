@@ -168,6 +168,10 @@ impl Theme {
 
     /// Sync app-wide editor colors when the app changes its palette.
     /// Call outside render. The underlying editing engine shares a global theme.
+    /// Initialize once with [crate::init] or `gpui_component::init` first.
+    ///
+    /// # Panics
+    /// Panics if the gpui-component theme has not been initialized.
     pub fn apply(self, cx: &mut gpui::App) {
         use gpui_component::{Theme as EditorTheme, ThemeMode};
         let mode = if self.is_dark {

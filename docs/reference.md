@@ -1,6 +1,6 @@
 # React 비교 기준
 
-원본은 `../charlotte`의 `d6ab9370316f42ff865992efc5c235ecc53370a6`이다. 동작과 기본값은 `packages/*/src`, 색상은 `packages/theme/theme.css`를 따른다. 이 기록은 소스와 초기 렌더링 결과를 기준으로 한다. 브라우저와 GPUI의 실제 화면, 조작, 접근성, 프레임 시간은 아직 비교하지 않았다.
+원본은 `../charlotte`의 `d6ab9370316f42ff865992efc5c235ecc53370a6`이다. 동작과 기본값은 `packages/*/src`, 색상은 `packages/theme/theme.css`를 따른다. 이 기록은 소스와 초기 렌더링 결과를 기준으로 한다. 아래에는 초기 기준과 이후의 GPUI 검증 결과를 구분해 기록했다. 브라우저와 동일한 장비에서의 접근성·프레임 비용 비교는 남아 있다.
 
 ## 라이트·다크 샘플
 
@@ -30,7 +30,7 @@ bun - < ../charlotte-gpui/docs/reference/render.jsx
 
 ## 스토리 대응표
 
-단계는 [포팅 계획](../PORTING_PLAN.md)의 갤러리 구현 목표다. 이름은 `stories/components`와 `stories/labs`의 export 이름이며 `.tsx`만 적은 항목은 `apps/docs/components/demos`에서 가져온다. 현재 표는 원본 기준만 기록한다. 포팅한 행에 갤러리 위치, 지원 범위, 자동 테스트, 수동 확인 환경과 차이를 추가한다.
+단계는 [포팅 계획](../PORTING_PLAN.md)의 갤러리 구현 목표다. 이름은 `stories/components`와 `stories/labs`의 export 이름이며 `.tsx`만 적은 항목은 `apps/docs/components/demos`에서 가져온다. 이 표는 원본 기준이다. GPUI의 독립 Label은 연결한 컨트롤에 포커스만 전달한다. 클릭으로 전환하려면 Switch의 내장 `label`을 사용한다.
 
 | 단계 | 대상 | 스토리 또는 데모 | 비교할 상태와 차이 |
 | --- | --- | --- | --- |
@@ -59,7 +59,7 @@ bun - < ../charlotte-gpui/docs/reference/render.jsx
 ## Liquid Glass 판정 기준
 
 - Switch의 기본 트랙은 46 × 20px, 손잡이는 25 × 16px이며 시작점과 끝점은 x=2와 19다. 작은 트랙은 36 × 16px, 손잡이는 20 × 13px이며 x=1.5와 14.5다. RTL에서는 진행 방향을 뒤집는다.
-- 수평 이동 3px 미만은 탭이다. 한 번이라도 3px에 도달하면 드래그로 처리하며 놓을 때 손잡이 시작 좌표가 중점(10.5 또는 8)을 **넘어야** 켜진다. 후속 클릭은 무시하고 취소하면 원래 값으로 돌아간다. 끝을 넘는 이동량은 25%만 반영한다.
+- 수평 이동 3px 미만은 탭이다. 한 번이라도 3px에 도달하면 드래그로 처리하며 놓을 때 손잡이 시작 좌표가 중점(10.5 또는 8)을 **넘어야** 켜진다. 후속 클릭은 무시하고 취소하면 원래 값으로 돌아간다. 원본은 끝을 넘는 이동량의 25%를 반영한다. GPUI는 긴 드래그에서도 손잡이가 지나치게 멀어지지 않도록 `4 × tanh(초과 픽셀 / 16)`으로 제한한다. 32px를 넘겨 움직이면 원본은 8px, 포트는 약 3.86px 이동한다.
 - 원본 렌즈는 1.45배로 커진다. 축소를 시작하기까지 드래그 해제 90ms, 탭 200ms, 키보드 220ms, 외부 변경 240ms를 둔다. Button은 각 변에서 5px 커지며 밖에서 놓으면 취소한다. 링크에는 렌즈가 없다. 모션 줄이기에서는 양쪽 모두 렌즈를 생략한다.
 - 원본은 CSS 배경 필터와 그림자를 사용한다. 네이티브에서는 같은 입력 결과와 히트 영역을 유지하고 줄무늬, 색 경계, 설정 화면에서 느린 이동과 급반전, 복귀를 각각 비교한다. ToggleList 40행과 별개로 정지 100개 및 그중 1개 드래그의 효과 켬/끔 p95를 기록한다. 60Hz 목표는 16.7ms이며 정지 후 프레임 요청도 확인한다.
 
@@ -71,11 +71,13 @@ bun - < ../charlotte-gpui/docs/reference/render.jsx
 | --- | --- | --- | --- |
 | DropdownMenu / Default | Actions에서 Delete run 실행 | 팝업 위치, 방향키 순환, 비활성 항목 건너뛰기 | 단일 단계 명령만 지원. 하위 메뉴, 체크·라디오 그룹, 트리거 폭 애니메이션 미지원 |
 | Select / Controlled, AlongsideInput | Add run의 Status에서 값을 변경 | 문자 검색과 시간 만료, 값 식별 | 그룹과 전용 스크롤 버튼 미지원. 긴 목록은 키보드와 휠로 이동 |
-| Dialog / FormDialog | Add run에서 Agent를 입력하고 창 크기 변경 | 639px 하단 패널, 640px 중앙 모달, 외부 클릭 정책 | 하단 패널 드래그와 전환 애니메이션 미지원 |
+| Dialog / FormDialog | Add run에서 Agent를 입력하고 창 크기 변경 | 639px 하단 패널, 640px 중앙 모달, 외부 클릭 정책 | 트리거 방향으로 열고 닫기, 진행 중 반전 지원. 하단 패널 드래그 미지원 |
 | AlertDialog / Destructive | Delete run 확인 창에서 취소 또는 삭제 | 외부 클릭 차단 정책 | 확인 전에 비동기 완료를 기다리는 기능 미지원 |
 | Table / SortAndSelect, EmptyAndLoading | Agent와 Tokens 정렬, 행 선택, Loading 전환, 전체 삭제 시 빈 상태 | 정렬 방향, 밀도별 높이, 삭제 후 포커스 대상 | 예제는 비용 열을 생략하고 로딩은 정적인 형태로 표시. 대량 행 가상화 미적용 |
 
-Linux X11 가상 창(Xvfb, SwiftShader)에서 확인했다. Select를 연 채 Tab을 누른 뒤 문자 검색과 Enter로 Done을 선택했다. 너비를 639px와 640px로 바꿔도 입력값과 선택값이 유지됐다. Escape를 두 번 누르면 Select와 Dialog가 순서대로 닫혔다. 삭제 확인 창의 바깥 클릭은 무시됐고, 첫 행을 삭제한 직후 Enter로 다음 행 메뉴를 다시 열었다. 실제 Wayland 세션, 한글 IME, 보조 기술과 대량 행 성능은 확인하지 않았다.
+Linux X11 가상 창(Xvfb, SwiftShader)에서 확인했다. Select를 연 채 Tab을 누른 뒤 문자 검색과 Enter로 Done을 선택했다. 너비를 639px와 640px로 바꿔도 입력값과 선택값이 유지됐다. Escape를 두 번 누르면 Select와 Dialog가 순서대로 닫혔다. 삭제 확인 창의 바깥 클릭은 무시됐고, 첫 행을 삭제한 직후 Enter로 다음 행 메뉴를 다시 열었다. 이 확인은 Wayland, 보조 기술과 대량 행 성능을 포함하지 않는다.
+
+0.1.0 릴리스 빌드의 Xvfb 연속 프레임에서 메뉴가 위·아래로 열리고 닫히는 위치, Select와 두 대화상자의 진입·퇴장, 재열기와 모션 줄이기를 확인했다. 닫으면 즉시 조작 대상을 제거한다. 미리보기에는 표면과 문구, Charlotte 입력·선택 필드의 배치가 남는다. 임의의 본문, 검증 배지와 편집기 커서는 재생하지 않는다. XIM에서 Escape가 전달되기 전에 클릭이 먼저 들어오면 아직 열린 폼이 실행될 수 있다. 퇴장이 시작된 뒤 같은 버튼을 눌러도 작동하지 않았다.
 
 ## 4단계 Labs
 
@@ -85,20 +87,22 @@ Linux X11 가상 창(Xvfb, SwiftShader)에서 확인했다. Select를 연 채 Ta
 | --- | --- | --- |
 | ActionRow / Interactive, Disabled | Navigation의 Profile, Contact 및 Flows의 메뉴 행 | 클릭 콜백과 비활성 상태. 아이콘은 시스템 글꼴 기호로 대체 |
 | Collapsible / Controlled, Disabled | Navigation의 About this preview | 열림 반전과 모션 줄이기 검사. 내장 트리거 사용 |
-| Sidebar / Collapsible, Links | Navigation의 Account, Security, Workspace | 숨은 자식의 활성 상태 전파와 유효 경로 복구 검사. 패널 슬라이드, 접기, 강조 위치와 너비 전환 지원. 링크는 앱 콜백으로 연결 |
+| Sidebar / Collapsible, Links | Navigation의 Account, Security, Workspace | 숨은 자식의 활성 상태 전파와 유효 경로 복구 검사. 패널 슬라이드, 접기, 강조 위치와 너비 전환 지원. 선택한 항목을 눌러도 채움색 유지. 패널 경로와 섹션 ID로 접기 상태 구분. 링크는 앱 콜백으로 연결 |
 | CommandDrawer / Nested | Flows의 Command drawer → Settings → Profile | 중첩 경로와 뒤로 가기 검사. 진입·퇴장, 스프링 높이, 순차 페이드 지원. 동시 블러와 드래그 닫기 생략 |
 | FlowDialog / Default, NonDismissible, Mobile | Flows의 Flow dialog와 Required setup | 이름 편집 후 검토 및 저장. 작은 창에서 하단 정렬. 내용 교체 시 이전 단계가 사라진 뒤 높이와 불투명도 전환 |
 | StreamText / Replay | Streaming에서 Stream example로 새 응답 생성 | UTF-8 경계, 스트리밍 속도와 모션 줄이기 검사. 사용자 정의 렌더러 지원 |
-| AgentRun / States, ThinkingControlled, Streaming | Streaming의 Agent run | 도구 상태, 접기, 진행 중인 텍스트 표시. 타임라인 그리기와 접기, 상태 전환 지원. 미리보기 페이드는 테마 배경색 사용 |
+| AgentRun / States, ThinkingControlled, Streaming | Streaming의 Agent run | 도구 상태, 접기, 진행 중인 텍스트 표시. 단계별 ID로 접기 상태를 구분하고 최종 노드 크기를 모든 도구에 적용한다. 미리보기 페이드는 테마 배경색 사용 |
 | AgentChat / History, Queued, Streaming, JumpToLatest | Streaming의 로컬 대화와 메시지 대기열 | 입력창과 말풍선을 실측해 350ms 동안 이동하며 이전 대화를 밀어 올린다. 큰 메시지는 150ms 페이드로 표시한다. 대기 점과 스크롤 복귀를 지원한다. 줄바꿈은 GPUI가 처리하며 글자별 이동 경로와 전송 중단 시점은 React와 다를 수 있다. 승인·인용·재시도 등은 앱의 사용자 정의 행으로 구성 |
 | AmbientBackground / Default, Contained | Ambient의 범위, 디버그, 모션 줄이기 스위치 | 그라데이션 텍스처 5개, 키프레임, 정지·재개 검사. 반투명 카드에 배경 블러 생략 |
 
 Linux Xvfb와 SwiftShader에서 Navigation 및 중첩 Drawer를 열고 필수 FlowDialog의 외부 클릭과 Escape 차단, Tab과 Enter로 검토 화면 진입을 확인했다. 대화 응답을 생성하면서 위로 스크롤한 후 창 폭을 960px에서 720px로 줄였을 때 이전 메시지가 계속 보였다. Ambient에서 960 × 880 창의 연속 60회 렌더 간격 p95는 48.2ms였다. 이 값은 소프트웨어 렌더러에서 측정한 전체 뷰 갱신 간격이며 실제 GPU 시간이나 배경 효과의 추가 비용은 측정하지 않았다.
 
+`AgentChat`은 사용자 메시지와 `metadata`를 새 답변 수에서 제외한다. `history_len`으로 지정한 앞쪽 행은 새 답변 효과를 생략한다. `ChatScrollHandle`은 보이는 첫 턴과 가려진 비율을 저장한다. 행이 늘어나거나 폭이 바뀌어도 위치를 보정한다. 긴 기록은 전체 행을 배치하며 화면 밖 대기 응답도 프레임을 요청할 수 있다. 전용 키보드 로그 스크롤과 최신 위치 클릭 후 로그 포커스 이동은 지원하지 않는다.
+
 ## Input과 Textarea 재비교
 
 동일한 [비교 화면](../examples/comparison.rs)을 Xvfb에서 라이트·다크로 캡처해 React의 빈 값·포커스·검증 실패·비활성 필드와 대조했다. Input은 20px 라벨 줄 높이, 필수 표시 2px 간격, 45px 외곽 높이와 20px 상태 아이콘을 사용한다. 상태 아이콘은 500/22 스프링, 힌트와 오류 문구는 높이 180ms·불투명도 120ms·이동 150ms로 전환한다.
 
-Textarea는 편집기의 내장 여백을 고려해 좌우 12px, 상하 8px, 최소 높이 64px를 적용한다. 768px 미만에서는 16px/24px, 그 외에는 14px/20px로 표시한다. 우측 아래 핸들로 64px에서 124px까지 늘리고 세 줄을 입력해 자동 확장을 확인했다. `TextState::textarea().max_rows(n)`으로 자동 확장 한도를 정할 수 있다. 채팅 예제는 8줄로 제한한다.
+Textarea는 편집기의 내장 여백을 고려해 좌우 12px, 상하 8px, 최소 높이 64px를 적용한다. 768px 미만에서는 16px/24px, 그 외에는 14px/20px로 표시한다. 우측 아래 핸들로 64px에서 124px까지 늘리고 세 줄을 입력해 자동 확장을 확인했다. `TextareaState::builder().max_rows(n)`으로 자동 확장 한도를 정할 수 있다. 기본 자동 확장은 한 줄부터 상한 없이 동작한다. 채팅 예제는 8줄로 제한한다. [조합 및 전송 결과](ime.md)에 X11 Fcitx5 검증 범위를 정리했다.
 
 브라우저 철자 검사 밑줄, 전용 날짜·시간·색상 선택기, 글꼴 래스터화와 비활성 텍스트의 불투명도는 차이가 남는다.

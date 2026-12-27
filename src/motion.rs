@@ -1,4 +1,4 @@
-//! Timing and spring motion shared by Charlotte controls.
+//! Supported CSS timing curves shared by Charlotte controls.
 
 /// Control points from Charlotte's `packages/utils`.
 pub const DEFAULT_EASE: [f32; 4] = [0.22, 1., 0.36, 1.];

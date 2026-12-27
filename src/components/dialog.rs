@@ -34,6 +34,9 @@ pub struct Modal<const ALERT: bool> {
 
 impl Dialog {
     /// Capture the editor entity here so edits and selection survive resizing.
+    /// Dismissal unmounts the entire body immediately. The closing surface
+    /// can preview Charlotte fields and captions, but cannot replay arbitrary
+    /// custom elements or their handlers.
     pub fn body<E: IntoElement>(
         mut self,
         render: impl Fn(&mut Window, &mut App) -> E + 'static,

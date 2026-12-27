@@ -14,6 +14,7 @@ use crate::{
     motion::Spring,
     theme::{self, Theme},
 };
+use gpui_component::ElementExt;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -216,6 +217,7 @@ impl Button {
 #[derive(Default)]
 struct ButtonState {
     lens: Motion,
+    bounds: gpui::Bounds<gpui::Pixels>,
     hovered: bool,
     lift: Spring,
     slide: Spring,
@@ -498,6 +500,8 @@ impl RenderOnce for Button {
                 .cursor_not_allowed();
         }
 
+        let measure = state.clone();
+        root = root.on_prepaint(move |bounds, _, cx| measure.update(cx, |s, _| s.bounds = bounds));
         let hover_state = state.clone();
         let down = state.clone();
         let up = state.clone();
@@ -549,7 +553,9 @@ impl RenderOnce for Button {
                     });
                 }
                 if let Some(callback) = &self.on_click {
-                    callback(event, window, cx);
+                    crate::overlay::at_trigger(state.read(cx).bounds, window, cx, |w, cx| {
+                        callback(event, w, cx)
+                    });
                 }
             })
     }

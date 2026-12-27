@@ -3,10 +3,10 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, FocusHandle, FontWeight, MouseButton, Pixels, Role, SharedString, Window,
-    black, div, prelude::*, px,
+    AnyElement, App, Bounds, FocusHandle, FontWeight, MouseButton, Pixels, Role, SharedString,
+    Window, black, div, prelude::*, px,
 };
-use gpui_component::FocusTrapElement;
+use gpui_component::{ElementExt, FocusTrapElement};
 
 use crate::{Button, ButtonSize, ButtonVariant, Theme, overlay::OverlayStack, theme};
 
@@ -20,6 +20,7 @@ type Action = dyn Fn(&mut Window, &mut App);
 
 pub struct Modal<const ALERT: bool> {
     title: SharedString,
+    anchor: Option<Bounds<Pixels>>,
     description: Option<SharedString>,
     theme: Theme,
     body: Option<Box<Body>>,
@@ -64,6 +65,7 @@ impl<const ALERT: bool> Modal<ALERT> {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
+            anchor: None,
             description: None,
             theme: Theme::default(),
             body: None,
@@ -106,6 +108,13 @@ impl<const ALERT: bool> Modal<ALERT> {
         self
     }
 
+    /// Set trigger bounds in window coordinates for a custom or asynchronous
+    /// opener. Synchronous Button and menu callbacks supply these automatically.
+    pub fn anchor(mut self, bounds: Bounds<Pixels>) -> Self {
+        self.anchor = Some(bounds);
+        self
+    }
+
     pub fn open(
         self,
         stack: &OverlayStack,
@@ -116,9 +125,14 @@ impl<const ALERT: bool> Modal<ALERT> {
         let panel = cx.focus_handle().tab_index(isize::MIN);
         let cancel = cx.focus_handle().tab_stop(true);
         let owner = stack.clone();
-        stack.open(
+        let anchor = self
+            .anchor
+            .or_else(|| crate::overlay::trigger_bounds(window, cx));
+        stack.push(
             restore,
-            move |layer, window, cx| {
+            crate::overlay::LayerKind::Dialog,
+            |_, _, _| {},
+            move |layer, transition, window, cx| {
                 if layer.is_focused(window) {
                     // GPUI knows the tab order and containment after the first paint.
                     let layer = layer.clone();
@@ -144,13 +158,27 @@ impl<const ALERT: bool> Modal<ALERT> {
                 }
 
                 let (sheet, width) = Self::layout(window.viewport_size().width);
+                let p = transition.progress(window, cx);
+                let viewport = window.viewport_size();
+                let center = gpui::point(
+                    viewport.width / 2.,
+                    if sheet {
+                        viewport.height
+                    } else {
+                        viewport.height / 2.
+                    },
+                );
+                let offset = anchor.map_or(gpui::point(px(0.), px(18.)), |bounds| {
+                    let delta = bounds.center() - center;
+                    gpui::point(delta.x * 0.12, delta.y * 0.12)
+                });
                 let dismiss = self.dismiss_outside;
                 let outside = owner.clone();
                 let focus = layer.clone();
                 let backdrop = div()
                     .absolute()
                     .inset_0()
-                    .bg(black().opacity(0.5))
+                    .bg(black().opacity(0.5 * p))
                     .occlude()
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         window.prevent_default();
@@ -182,7 +210,111 @@ impl<const ALERT: bool> Modal<ALERT> {
                         )
                     });
 
+                // Only static chrome and labels survive dismissal. The custom body
+                // can own arbitrary focus handles, editors and application callbacks.
+                let exit = transition.clone();
+                let title = self.title.clone();
+                let description = self.description.clone();
+                let theme = self.theme;
+                let cancel_label = self.cancel.clone();
+                let confirm_label = self.confirm.as_ref().map(|(label, _)| label.clone());
+                let destructive = self.destructive;
                 let surface = div()
+                    .left(offset.x * (1. - p))
+                    .top(offset.y * (1. - p))
+                    .opacity(p)
+                    .on_prepaint(move |bounds, _, _| {
+                        exit.record(move |remaining| {
+                            let alpha = p * remaining;
+                            let label = |text: SharedString, fill, ink| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .h(px(36.))
+                                    .px_4()
+                                    .rounded_full()
+                                    .bg(fill)
+                                    .text_color(ink)
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(text)
+                            };
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .bg(black().opacity(0.5 * alpha))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(bounds.left() + offset.x * (p - alpha))
+                                        .top(bounds.top() + offset.y * (p - alpha))
+                                        .w(bounds.size.width)
+                                        .h(bounds.size.height)
+                                        .opacity(alpha)
+                                        .overflow_hidden()
+                                        .bg(theme.background)
+                                        .text_color(theme.foreground)
+                                        .shadow_lg()
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .when(sheet, |el| {
+                                            el.rounded_tl(px(theme::RADIUS_XL))
+                                                .rounded_tr(px(theme::RADIUS_XL))
+                                                .text_center()
+                                        })
+                                        .when(!sheet, |el| el.rounded(px(24.)))
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2()
+                                        .p_6()
+                                        .font(theme::sans())
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_size(px(18.))
+                                                .child(title.clone()),
+                                        )
+                                        .when_some(description.clone(), |el, text| {
+                                            el.child(
+                                                div()
+                                                    .text_size(px(14.))
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(text),
+                                            )
+                                        })
+                                        .child(div().flex_1())
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .gap_2()
+                                                .when(sheet, |el| el.flex_col_reverse())
+                                                .when(!sheet, |el| el.justify_end())
+                                                .child(
+                                                    label(
+                                                        cancel_label.clone(),
+                                                        theme.background,
+                                                        theme.foreground,
+                                                    )
+                                                    .border_1()
+                                                    .border_color(theme.border),
+                                                )
+                                                .when_some(confirm_label.clone(), |el, text| {
+                                                    el.child(label(
+                                                        text,
+                                                        if destructive {
+                                                            theme.destructive
+                                                        } else {
+                                                            theme.primary
+                                                        },
+                                                        theme.primary_foreground,
+                                                    ))
+                                                }),
+                                        ),
+                                )
+                                .into_any_element()
+                        });
+                    })
                     .id("panel")
                     .relative()
                     .flex()

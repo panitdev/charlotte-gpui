@@ -222,7 +222,7 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
         let t = self.theme;
         stack.push(
             restore,
-            self.dismissible,
+            crate::overlay::LayerKind::Flow(self.dismissible),
             |_, _, _| {},
             move |layer, transition, window, cx| {
                 let reduced = cx.reduce_motion();

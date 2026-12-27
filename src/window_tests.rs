@@ -482,3 +482,67 @@ fn empty_preedit_after_selection_updates_model() {
         });
     });
 }
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn dialog_exit_unmounts_body_and_allows_immediate_reopen() {
+    mount(
+        |w, cx| {
+            let (host, stack) = OverlayHost::new(w, cx);
+            let trigger = cx.focus_handle().tab_stop(true);
+            let action = cx.focus_handle().tab_stop(true);
+            let calls = Rc::new(Cell::new(0));
+            let state = (trigger.clone(), action.clone(), calls.clone());
+            (
+                state,
+                Box::new(move |_, _| {
+                    let stack = stack.clone();
+                    let restore = trigger.clone();
+                    let action = action.clone();
+                    let calls = calls.clone();
+                    div()
+                        .size_full()
+                        .child(
+                            Button::new("open")
+                                .label("Open")
+                                .track_focus(&trigger)
+                                .on_click(move |_, w, cx| {
+                                    assert!(
+                                        overlay::trigger_bounds(w, cx)
+                                            .is_some_and(|b| b.size.width > gpui::px(0.))
+                                    );
+                                    let action = action.clone();
+                                    let calls = calls.clone();
+                                    Dialog::new("Edit")
+                                        .body(move |_, _| {
+                                            calls.set(calls.get() + 1);
+                                            Button::new("save")
+                                                .track_focus(&action)
+                                                .on_click(|_, _, _| panic!("outgoing action"))
+                                        })
+                                        .open(&stack, restore.clone(), w, cx);
+                                }),
+                        )
+                        .child(host.clone())
+                        .into_any_element()
+                }),
+            )
+        },
+        |w, cx, (trigger, action, calls)| {
+            trigger.focus(w, cx);
+            for reduced in [false, true] {
+                cx.set_reduce_motion(reduced);
+                key(w, cx, "enter");
+                draw(w, cx);
+                assert!(action.is_rendered(w));
+                action.focus(w, cx);
+                key(w, cx, "escape");
+                assert!(trigger.is_focused(w));
+                let before = calls.get();
+                draw(w, cx);
+                assert!(!action.is_rendered(w));
+                assert_eq!(calls.get(), before);
+            }
+        },
+    );
+}

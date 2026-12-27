@@ -12,7 +12,7 @@ use gpui::{
 
 use super::{Button, ButtonSize, ButtonVariant, ControlSize};
 use crate::{
-    overlay::{OverlayStack, place_popup},
+    overlay::{LayerKind, OverlayStack, Transition, at_trigger, place_popup},
     theme::{self, Theme},
 };
 
@@ -365,10 +365,11 @@ impl Trigger {
             scroll,
         });
         let keys = popup.clone();
-        self.menu.stack.open_with_keys(
+        self.menu.stack.push(
             self.focus.clone(),
+            LayerKind::Menu,
             move |event, window, cx| keys.key(event, window, cx),
-            move |_, window, cx| popup.render(window, cx),
+            move |_, transition, window, cx| popup.render(transition, window, cx),
             window,
             cx,
         );
@@ -514,9 +515,10 @@ impl Popup {
         {
             return;
         }
+        let anchor = state.anchor;
         trigger.menu.stack.close(window, cx);
         match &entry.action {
-            Action::Run(run) => run(window, cx),
+            Action::Run(run) => at_trigger(anchor, window, cx, run),
             Action::Pick(value) if !entry.matches(trigger.selected.as_ref()) => {
                 if !trigger.controlled {
                     trigger.state.update(cx, |s, cx| {
@@ -525,7 +527,7 @@ impl Popup {
                     });
                 }
                 if let Some(change) = &trigger.change {
-                    change(value.clone(), window, cx);
+                    at_trigger(anchor, window, cx, |w, cx| change(value.clone(), w, cx));
                 }
             }
             Action::Pick(_) => {}
@@ -575,7 +577,12 @@ impl Popup {
         window.refresh();
     }
 
-    fn render(self: &Rc<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
+    fn render(
+        self: &Rc<Self>,
+        transition: &Transition,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let Some(trigger) = self.state.read(cx).current.upgrade() else {
             return div().into_any_element();
         };
@@ -601,19 +608,35 @@ impl Popup {
             window.viewport_size(),
         );
         let active = self.nav.read(cx).active;
-        let rows = menu.entries.iter().enumerate().map(|(i, entry)| {
-            let click = self.clone();
-            let hover = self.nav.clone();
-            let selected = entry.matches(trigger.selected.as_ref());
+        let p = transition.progress(window, cx);
+        let dy = if bounds.top() >= anchor.bottom() {
+            px(-12.)
+        } else {
+            px(12.)
+        };
+        let dx = (anchor.center().x - bounds.center().x) * 0.1;
+        let surface = move |amount: f32| {
             div()
-                .id(i)
-                .role(if select {
-                    Role::ListBoxOption
-                } else {
-                    Role::MenuItem
-                })
-                .aria_label(entry.label.clone())
-                .when(select, |el| el.aria_selected(selected))
+                .absolute()
+                .left(bounds.left() + dx * (1. - amount))
+                .top(bounds.top() + dy * (1. - amount))
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .opacity(amount)
+                .flex()
+                .flex_col()
+                .p(px(4.))
+                .rounded(px(theme::RADIUS_LG))
+                .border_1()
+                .border_color(t.border)
+                .shadow_lg()
+                .bg(t.popover)
+                .text_color(t.popover_foreground)
+                .text_size(px(14.))
+                .font(theme::sans())
+        };
+        let row = move |i: usize, label: SharedString, disabled: bool, selected: bool| {
+            div()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -622,11 +645,54 @@ impl Popup {
                 .px(px(8.))
                 .rounded(px(theme::RADIUS_MD))
                 .when(active == Some(i), |el| {
-                    el.bg(t.accent)
-                        .text_color(t.accent_foreground)
-                        .aria_active_descendant()
+                    el.bg(t.accent).text_color(t.accent_foreground)
                 })
-                .when(entry.disabled, |el| el.opacity(0.5))
+                .when(disabled, |el| el.opacity(0.5))
+                .child(div().truncate().child(label))
+                .when(selected, |el| el.child("✓"))
+        };
+        let labels: Vec<_> = menu
+            .entries
+            .iter()
+            .map(|e| {
+                (
+                    e.label.clone(),
+                    e.disabled,
+                    e.matches(trigger.selected.as_ref()),
+                )
+            })
+            .collect();
+        let scroll = self.scroll.clone();
+        transition.record(move |remaining| {
+            surface(remaining * p)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex_none()
+                        .relative()
+                        .top(scroll.offset().y)
+                        .children(labels.iter().enumerate().map(
+                            |(i, (label, disabled, selected))| {
+                                row(i, label.clone(), *disabled, *selected)
+                            },
+                        )),
+                )
+                .into_any_element()
+        });
+        let rows = menu.entries.iter().enumerate().map(|(i, entry)| {
+            let click = self.clone();
+            let hover = self.nav.clone();
+            let selected = entry.matches(trigger.selected.as_ref());
+            row(i, entry.label.clone(), entry.disabled, selected)
+                .id(i)
+                .role(if select {
+                    Role::ListBoxOption
+                } else {
+                    Role::MenuItem
+                })
+                .aria_label(entry.label.clone())
+                .when(select, |el| el.aria_selected(selected))
+                .when(active == Some(i), |el| el.aria_active_descendant())
                 .when(!entry.disabled, |el| {
                     el.on_mouse_move(move |_, window, cx| {
                         if hover.read(cx).active != Some(i) {
@@ -636,8 +702,6 @@ impl Popup {
                     })
                     .on_click(move |_, window, cx| click.activate(i, window, cx))
                 })
-                .child(div().truncate().child(entry.label.clone()))
-                .when(selected, |el| el.child("✓"))
         });
         let stack = menu.stack.clone();
         div()
@@ -653,28 +717,12 @@ impl Popup {
                 },
             ))
             .child(
-                div()
+                surface(p)
                     .id((menu.id.clone(), "popup"))
                     .role(if select { Role::ListBox } else { Role::Menu })
-                    .absolute()
-                    .left(bounds.origin.x)
-                    .top(bounds.origin.y)
-                    .w(bounds.size.width)
-                    .h(bounds.size.height)
                     .occlude()
-                    .flex()
-                    .flex_col()
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .p(px(4.))
-                    .rounded(px(theme::RADIUS_LG))
-                    .border_1()
-                    .border_color(t.border)
-                    .shadow_lg()
-                    .bg(t.popover)
-                    .text_color(t.popover_foreground)
-                    .text_size(px(14.))
-                    .font(theme::sans())
                     .children(rows),
             )
             .into_any_element()

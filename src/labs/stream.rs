@@ -1,6 +1,6 @@
 //! Streaming is presentation only. The app owns the source strings, queue and
 //! cancellation. Rebuild with the same IDs as chunks arrive.
-use crate::{Button, ButtonSize, ButtonVariant, TextState, Theme, motion};
+use crate::{Button, ButtonSize, ButtonVariant, TextareaState, Theme, motion};
 use gpui::{
     AnyElement, App, ElementId, Entity, HighlightStyle, ScrollHandle, SharedString, StyledText,
     Window, div, point, prelude::*, px, relative, rgb,
@@ -1803,13 +1803,13 @@ fn anchor_offset(top: f32, height: f32, fraction: f32, max: f32) -> f32 {
 
 type SendMessage = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 struct Composer {
-    draft: Entity<TextState>,
+    draft: Entity<TextareaState>,
     send: SendMessage,
 }
 
 /// A bounded, bottom-following chat log. IDs must be unique across prompts and
 /// turns. A turn can be any element, including an AgentRun or approval buttons.
-/// Observe the composer TextState in the owner to refresh its disabled state.
+/// Observe the composer TextareaState in the owner to refresh its disabled state.
 #[derive(IntoElement)]
 pub struct AgentChat {
     id: ElementId,
@@ -1868,7 +1868,7 @@ impl AgentChat {
     /// and can restore the cleared draft if the request fails.
     pub fn composer(
         mut self,
-        draft: &Entity<TextState>,
+        draft: &Entity<TextareaState>,
         send: impl Fn(SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.composer = Some(Composer {

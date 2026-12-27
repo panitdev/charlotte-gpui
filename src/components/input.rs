@@ -1,7 +1,6 @@
 use crate::{
-    Label, TextState, Theme,
+    InputState, Label, TextareaState, Theme,
     motion::{self, Spring},
-    text::Editor,
     theme::RADIUS_MD,
 };
 use gpui::{
@@ -15,11 +14,11 @@ use std::time::Instant;
 
 type Validator = Box<dyn Fn(&str) -> Option<SharedString>>;
 
-/// A single-line field. Use a persistent [TextState::input] entity.
+/// A single-line field. Use a persistent [InputState::builder] entity.
 #[derive(IntoElement)]
 pub struct Input {
     id: ElementId,
-    state: Entity<TextState>,
+    state: Entity<InputState>,
     theme: Theme,
     label: SharedString,
     hint: Option<SharedString>,
@@ -32,7 +31,7 @@ pub struct Input {
 }
 
 impl Input {
-    pub fn new(id: impl Into<ElementId>, state: &Entity<TextState>) -> Self {
+    pub fn new(id: impl Into<ElementId>, state: &Entity<InputState>) -> Self {
         Self {
             id: id.into(),
             state: state.clone(),
@@ -277,9 +276,7 @@ impl RenderOnce for Input {
             FieldMotion::default()
         });
         let state = self.state.read(cx);
-        let Editor::Input(editor) = &state.editor else {
-            panic!("Input requires TextState::input()")
-        };
+        let editor = &state.editor;
         let theme = self.theme;
         let focus = state.focus_handle(cx);
         let focused = focus.is_focused(window) && !self.disabled;
@@ -471,11 +468,11 @@ impl RenderOnce for Input {
     }
 }
 
-/// A wrapping editor with internal scrolling. Use [TextState::textarea].
+/// A wrapping editor with internal scrolling. Use [TextareaState::builder].
 #[derive(IntoElement)]
 pub struct Textarea {
     id: ElementId,
-    state: Entity<TextState>,
+    state: Entity<TextareaState>,
     label: SharedString,
     theme: Theme,
     invalid: bool,
@@ -484,7 +481,7 @@ pub struct Textarea {
 }
 
 impl Textarea {
-    pub fn new(id: impl Into<ElementId>, state: &Entity<TextState>) -> Self {
+    pub fn new(id: impl Into<ElementId>, state: &Entity<TextareaState>) -> Self {
         Self {
             id: id.into(),
             state: state.clone(),
@@ -608,9 +605,7 @@ impl RenderOnce for Textarea {
             TextareaLayout::default()
         });
         let state = self.state.read(cx);
-        let Editor::Textarea(editor) = &state.editor else {
-            panic!("Textarea requires TextState::textarea()")
-        };
+        let editor = &state.editor;
         let focus = state.focus_handle(cx);
         let theme = self.theme;
         let focused = focus.is_focused(window) && !self.disabled;

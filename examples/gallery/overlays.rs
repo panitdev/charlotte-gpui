@@ -1,8 +1,8 @@
 //! Local sample data based on Charlotte's SortAndSelect story.
 use charlotte_gpui::{
     AlertDialog, Button, ButtonSize, ButtonVariant, CellAlign, CheckState, Checkbox, Dialog,
-    DropdownMenu, Input, Label, OverlayStack, Select, SortDirection, Switch, Table, TableColumn,
-    TableRow, TextState, Theme, ToggleSize,
+    DropdownMenu, Input, InputState, Label, OverlayStack, Select, SortDirection, Switch, Table,
+    TableColumn, TableRow, Theme, ToggleSize,
 };
 use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, SharedString, Window, div, prelude::*, px,
@@ -37,7 +37,7 @@ pub struct Overlays {
 struct RunForm {
     stack: OverlayStack,
     theme: Theme,
-    agent: Entity<TextState>,
+    agent: Entity<InputState>,
     status: SharedString,
     status_focus: FocusHandle,
 }
@@ -143,7 +143,11 @@ impl Overlays {
     }
 
     fn add_run(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let agent = cx.new(|cx| TextState::input().placeholder("Untitled").build(window, cx));
+        let agent = cx.new(|cx| {
+            InputState::builder()
+                .placeholder("Untitled")
+                .build(window, cx)
+        });
         let focus = agent.read(cx).focus_handle(cx);
         let form = cx.new(|cx| {
             cx.observe(&agent, |_, _, cx| cx.notify()).detach();

@@ -7,8 +7,8 @@ use gpui::{
 struct Samples {
     label_focus: gpui::FocusHandle,
     theme: Theme,
-    names: Vec<Entity<TextState>>,
-    bios: Vec<Entity<TextState>>,
+    names: Vec<Entity<InputState>>,
+    bios: Vec<Entity<TextareaState>>,
 }
 
 impl Samples {
@@ -16,7 +16,7 @@ impl Samples {
         let names = ["", "Charlotte", "", "Charlotte"]
             .map(|value| {
                 let field = cx.new(|cx| {
-                    TextState::input()
+                    InputState::builder()
                         .placeholder("Your name")
                         .default_value(value)
                         .build(window, cx)
@@ -34,7 +34,7 @@ impl Samples {
         ]
         .map(|value| {
             let field = cx.new(|cx| {
-                TextState::textarea()
+                TextareaState::builder()
                     .placeholder("Write a note")
                     .default_value(value)
                     .build(window, cx)

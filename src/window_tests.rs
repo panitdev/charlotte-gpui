@@ -1,7 +1,5 @@
 //! Run with xvfb-run -a cargo test --lib --all-features window_tests -- --ignored --test-threads=1
 use super::*;
-#[cfg(feature = "labs")]
-use gpui::Focusable;
 use gpui::{AnyElement, App, Context, Window, WindowOptions, div, prelude::*};
 #[cfg(feature = "labs")]
 use labs::*;
@@ -383,7 +381,7 @@ fn escape_then_enter_cannot_save() {
 fn sending_before_composer_locks_enter() {
     mount(
         |w, cx| {
-            let draft = cx.new(|cx| TextState::textarea().default_value("draft").build(w, cx));
+            let draft = cx.new(|cx| TextareaState::builder().default_value("draft").build(w, cx));
             (
                 draft.clone(),
                 Box::new(move |_, _| {
@@ -401,4 +399,86 @@ fn sending_before_composer_locks_enter() {
             assert_eq!(draft.read(cx).value(cx).as_ref(), "draft");
         },
     );
+}
+use gpui::{EntityInputHandler, Focusable};
+fn editor_probe(test: impl FnOnce(gpui::Entity<InputState>, &mut Window, &mut App) + 'static) {
+    mount(
+        |w, cx| {
+            let input = cx.new(|cx| {
+                InputState::builder()
+                    .default_value("Charlotte")
+                    .build(w, cx)
+            });
+            (
+                input.clone(),
+                Box::new(move |_, _| Input::new("input", &input).into_any_element()),
+            )
+        },
+        move |w, cx, input| {
+            input.focus_handle(cx).focus(w, cx);
+            draw(w, cx);
+            let input = input.clone();
+            w.defer(cx, move |w, cx| test(input, w, cx));
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn blur_drains_pending_value() {
+    editor_probe(|input, w, cx| {
+        let editor = &input.read(cx).editor;
+        editor.clone().update(cx, |e, cx| {
+            e.replace_and_mark_text_in_range(None, "ㄱ", None, w, cx)
+        });
+        input.update(cx, |s, cx| s.set_value("server", w, cx));
+        w.defer(cx, move |w, cx| {
+            draw(w, cx);
+            assert!(input.read(cx).is_composing(cx));
+            w.blur(cx);
+            draw(w, cx);
+            w.defer(cx, move |w, cx| {
+                w.defer(cx, move |_, cx| {
+                    assert!(!input.read(cx).is_composing(cx));
+                    assert_eq!(input.read(cx).value(cx).as_ref(), "server");
+                })
+            });
+        });
+    });
+}
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn empty_preedit_after_selection_updates_model() {
+    editor_probe(|input, w, cx| {
+        let model = Rc::new(std::cell::RefCell::new(String::from("Charlotte")));
+        let change = model.clone();
+        cx.subscribe(&input, move |_, event: &TextEvent, _| {
+            if let TextEvent::Change(value) = event {
+                change.replace(value.to_string());
+            }
+        })
+        .detach();
+        let editor = &input.read(cx).editor;
+        let editor = editor.clone();
+        editor.update(cx, |e, cx| {
+            e.set_selected_range(4..9, cx);
+            e.replace_and_mark_text_in_range(None, "ㄱ", None, w, cx);
+        });
+        w.defer(cx, move |w, cx| {
+            assert_eq!(input.read(cx).value(cx).as_ref(), "Charㄱ");
+            editor.update(cx, |e, cx| {
+                e.replace_and_mark_text_in_range(None, "", None, w, cx)
+            });
+            w.defer(cx, move |w, cx| {
+                w.defer(cx, move |w, cx| {
+                    w.defer(cx, move |_, cx| {
+                        assert!(!input.read(cx).is_composing(cx));
+                        assert_eq!(input.read(cx).value(cx).as_ref(), "Char");
+                        assert_eq!(model.borrow().as_str(), "Char");
+                    })
+                })
+            });
+        });
+    });
 }

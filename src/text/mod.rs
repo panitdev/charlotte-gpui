@@ -1,16 +1,25 @@
-//! Persistent editing and IME state shared by Input and Textarea.
+//! Store the entity built by [InputState::builder] or [TextareaState::builder]
+//! in the owning view. Subscribe to [TextEvent] for committed user edits.
+//! The editor mode is checked at compile time.
 //!
-//! Create the entity once in the owning view, e.g.
-//! `cx.new(|cx| TextState::input().placeholder("Name").build(window, cx))`.
-//! Subscribe to [TextEvent] for user edits. Use [TextState::set_value] for
-//! external updates; rebuilding the field never replaces the editor.
+//! ```compile_fail
+//! use charlotte_gpui::{InputState, Textarea};
+//! fn wrong(editor: &gpui::Entity<InputState>) { Textarea::new("bio", editor); }
+//! ```
+//! ```compile_fail
+//! use charlotte_gpui::{TextareaState, Input};
+//! fn wrong(editor: &gpui::Entity<TextareaState>) { Input::new("name", editor); }
+//! ```
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Window, prelude::*,
 };
-use gpui_component::input::{InputEvent, InputState, TextareaState};
+use gpui_component::input::{
+    InputEvent, InputState as NativeInput, TextareaState as NativeTextarea,
+};
 use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TextEvent {
     Change(SharedString),
     /// Enter outside IME composition in a single-line field.
@@ -19,189 +28,176 @@ pub enum TextEvent {
     Blur,
 }
 
-pub(crate) enum Editor {
-    Input(Entity<InputState>),
-    Textarea(Entity<TextareaState>),
-}
-
-pub struct TextState {
-    pub(crate) editor: Editor,
-    pub(crate) touched: bool,
-    pending: Option<SharedString>,
-}
-
-impl EventEmitter<TextEvent> for TextState {}
-
-impl Focusable for TextState {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        match &self.editor {
-            Editor::Input(state) => state.focus_handle(cx),
-            Editor::Textarea(state) => state.focus_handle(cx),
-        }
-    }
-}
-
-pub struct TextBuilder {
-    multiline: bool,
-    max_rows: usize,
+#[derive(Clone, Default)]
+pub struct InputBuilder {
     value: SharedString,
     placeholder: SharedString,
 }
 
-impl TextBuilder {
-    pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
-        self.value = value.into();
-        self
-    }
+#[derive(Clone, Default)]
+pub struct TextareaBuilder {
+    value: SharedString,
+    placeholder: SharedString,
+    max_rows: Option<usize>,
+}
 
-    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
-        self.placeholder = placeholder.into();
-        self
+impl InputBuilder {
+    pub fn build(self, window: &mut Window, cx: &mut Context<InputState>) -> InputState {
+        let editor = cx.new(|cx| {
+            NativeInput::new(window, cx)
+                .placeholder(self.placeholder)
+                .default_value(self.value)
+        });
+        InputState::listen(editor, window, cx)
     }
+}
 
+impl TextareaBuilder {
     /// Cap automatic growth for bounded composers. Additional lines scroll.
-    /// Single-line editors ignore this setting.
     pub fn max_rows(mut self, rows: usize) -> Self {
-        self.max_rows = rows.max(1);
+        self.max_rows = Some(rows.max(1));
         self
     }
-
-    pub fn build(self, window: &mut Window, cx: &mut Context<TextState>) -> TextState {
-        let editor = if self.multiline {
-            let state = cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .auto_grow(1, self.max_rows)
-                    .soft_wrap(true)
-                    .placeholder(self.placeholder)
-                    .default_value(self.value)
-            });
-            TextState::listen(&state, window, cx);
-            Editor::Textarea(state)
-        } else {
-            let state = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(self.placeholder)
-                    .default_value(self.value)
-            });
-            TextState::listen(&state, window, cx);
-            Editor::Input(state)
-        };
-        TextState {
-            editor,
-            touched: false,
-            pending: None,
-        }
+    pub fn build(self, window: &mut Window, cx: &mut Context<TextareaState>) -> TextareaState {
+        let editor = cx.new(|cx| {
+            NativeTextarea::new(window, cx)
+                .auto_grow(1, self.max_rows.unwrap_or(usize::MAX))
+                .soft_wrap(true)
+                .placeholder(self.placeholder)
+                .default_value(self.value)
+        });
+        TextareaState::listen(editor, window, cx)
     }
 }
 
-impl TextState {
-    pub fn input() -> TextBuilder {
-        TextBuilder {
-            multiline: false,
-            max_rows: usize::MAX,
-            value: SharedString::default(),
-            placeholder: SharedString::default(),
+// The native editor exposes its two concrete states but keeps their shared
+// engine private. Bind the same event protocol to each without type erasure.
+macro_rules! field {
+    ($state:ident, $builder:ident, $native:ty, $multiline:expr) => {
+        pub struct $state {
+            pub(crate) editor: Entity<$native>,
+            pub(crate) touched: bool,
+            pending: Option<SharedString>,
+            committed: SharedString,
         }
-    }
 
-    /// Wrap and grow with the content. Use [TextBuilder::max_rows] to limit the height.
-    pub fn textarea() -> TextBuilder {
-        TextBuilder {
-            multiline: true,
-            ..Self::input()
+        impl EventEmitter<TextEvent> for $state {}
+        impl Focusable for $state {
+            fn focus_handle(&self, cx: &App) -> FocusHandle {
+                self.editor.focus_handle(cx)
+            }
         }
-    }
 
-    fn listen<T: EventEmitter<InputEvent>>(
-        editor: &Entity<T>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // Preedit and cancellation notify the entity without emitting Change.
-        cx.observe_in(editor, window, |this, _, window, cx| {
-            if this.pending.is_some() && !this.is_composing(cx) {
-                // Let the app echo or supersede the final committed text first.
-                cx.defer_in(window, |this, window, cx| {
-                    if let Some(value) = this.pending.take() {
-                        this.set_value(value, window, cx);
+        impl $builder {
+            pub fn default_value(mut self, value: impl Into<SharedString>) -> Self {
+                self.value = value.into();
+                self
+            }
+            pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+                self.placeholder = placeholder.into();
+                self
+            }
+        }
+
+        impl $state {
+            pub fn builder() -> $builder {
+                Default::default()
+            }
+
+            fn listen(
+                editor: Entity<$native>,
+                window: &mut Window,
+                cx: &mut Context<Self>,
+            ) -> Self {
+                // Preedit cancellation can notify without Change. During the
+                // focus phase, blur and commit can arrive without a notify.
+                cx.observe_in(&editor, window, |this, _, w, cx| {
+                    this.reconcile(w, cx);
+                    cx.notify();
+                })
+                .detach();
+                cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, w, cx| {
+                    this.reconcile(w, cx);
+                    match event {
+                        InputEvent::Change => {}
+                        InputEvent::PressEnter { .. } => {
+                            if can_submit($multiline, this.is_composing(cx)) {
+                                cx.emit(TextEvent::Submit(this.value(cx)));
+                            }
+                        }
+                        InputEvent::Focus => cx.emit(TextEvent::Focus),
+                        InputEvent::Blur => {
+                            this.touched = true;
+                            cx.emit(TextEvent::Blur);
+                        }
                     }
-                });
-            }
-            cx.notify();
-        })
-        .detach();
-        cx.subscribe(editor, |this, _, event: &InputEvent, cx| {
-            let event = match event {
-                InputEvent::Change => TextEvent::Change(this.value(cx)),
-                InputEvent::PressEnter { .. } => {
-                    if !can_submit(
-                        matches!(this.editor, Editor::Textarea(_)),
-                        this.is_composing(cx),
-                    ) {
-                        return;
-                    }
-                    TextEvent::Submit(this.value(cx))
+                    cx.notify();
+                })
+                .detach();
+                Self {
+                    committed: editor.read(cx).value(),
+                    editor,
+                    touched: false,
+                    pending: None,
                 }
-                InputEvent::Focus => TextEvent::Focus,
-                InputEvent::Blur => {
-                    this.touched = true;
-                    TextEvent::Blur
+            }
+
+            fn reconcile(&mut self, window: &Window, cx: &mut Context<Self>) {
+                if self.is_composing(cx) {
+                    return;
                 }
-            };
-            cx.emit(event);
-            cx.notify();
-        })
-        .detach();
-    }
-
-    pub fn value(&self, cx: &App) -> SharedString {
-        match &self.editor {
-            Editor::Input(state) => state.read(cx).value(),
-            Editor::Textarea(state) => state.read(cx).value(),
-        }
-    }
-
-    pub fn is_composing(&self, cx: &App) -> bool {
-        match &self.editor {
-            Editor::Input(state) => state.read(cx).is_composing(),
-            Editor::Textarea(state) => state.read(cx).is_composing(),
-        }
-    }
-
-    /// UTF-8 byte offsets, including for Korean and emoji.
-    pub fn selected_range(&self, cx: &App) -> Range<usize> {
-        match &self.editor {
-            Editor::Input(state) => state.read(cx).selected_range(),
-            Editor::Textarea(state) => state.read(cx).selected_range(),
-        }
-    }
-
-    /// Equal values preserve selection and undo history. During composition,
-    /// retain only the latest external replacement until preedit finishes.
-    pub fn set_value(
-        &mut self,
-        value: impl Into<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(value) = replacement(
-            &self.value(cx),
-            self.is_composing(cx),
-            value.into(),
-            &mut self.pending,
-        ) else {
-            return;
-        };
-        match &self.editor {
-            Editor::Input(state) => {
-                state.update(cx, |state, cx| state.set_value(value, window, cx))
+                let value = self.value(cx);
+                if self.committed != value {
+                    self.committed = value.clone();
+                    cx.emit(TextEvent::Change(value));
+                }
+                if self.pending.is_some() {
+                    // A Change subscriber may supersede the pending replacement.
+                    cx.defer_in(window, |this, w, cx| {
+                        if !this.is_composing(cx)
+                            && let Some(value) = this.pending.take()
+                        {
+                            this.set_value(value, w, cx);
+                        }
+                    });
+                }
             }
-            Editor::Textarea(state) => {
-                state.update(cx, |state, cx| state.set_value(value, window, cx))
+
+            pub fn value(&self, cx: &App) -> SharedString {
+                self.editor.read(cx).value()
+            }
+            pub fn is_composing(&self, cx: &App) -> bool {
+                self.editor.read(cx).is_composing()
+            }
+            /// UTF-8 byte offsets, including for Korean and emoji.
+            pub fn selected_range(&self, cx: &App) -> Range<usize> {
+                self.editor.read(cx).selected_range()
+            }
+
+            /// Equal values preserve selection and undo. Only the latest external
+            /// replacement is applied after preedit finishes.
+            pub fn set_value(
+                &mut self,
+                value: impl Into<SharedString>,
+                window: &mut Window,
+                cx: &mut Context<Self>,
+            ) {
+                if let Some(value) = replacement(
+                    &self.value(cx),
+                    self.is_composing(cx),
+                    value.into(),
+                    &mut self.pending,
+                ) {
+                    self.editor
+                        .update(cx, |state, cx| state.set_value(value, window, cx));
+                    self.committed = self.value(cx);
+                }
             }
         }
-    }
+    };
 }
+field!(InputState, InputBuilder, NativeInput, false);
+field!(TextareaState, TextareaBuilder, NativeTextarea, true);
 
 fn replacement(
     current: &str,

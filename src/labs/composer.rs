@@ -1,5 +1,5 @@
 //! The chat form owns the outline. Its inner editor has no field chrome.
-use crate::{Button, ButtonSize, TextState, Theme, text::Editor};
+use crate::{Button, ButtonSize, TextareaState, Theme};
 use gpui::{
     App, Bounds, Entity, Focusable, PathBuilder, Pixels, Window, canvas, div, point, prelude::*, px,
 };
@@ -12,7 +12,7 @@ use std::{cell::Cell, rc::Rc};
 type Submit = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub(super) struct ComposerView {
-    pub draft: Entity<TextState>,
+    pub draft: Entity<TextareaState>,
     pub theme: Theme,
     pub stop: Option<Button>,
     pub disabled: bool,
@@ -36,9 +36,7 @@ impl ComposerView {
             submit,
         } = self;
         let state = draft.read(cx);
-        let Editor::Textarea(editor) = &state.editor else {
-            panic!("AgentChat requires a multiline draft")
-        };
+        let editor = &state.editor;
         let focused = state.focus_handle(cx).is_focused(window);
         let alpha = if state.value(cx).is_empty() {
             placeholder_opacity.clamp(0., 1.)

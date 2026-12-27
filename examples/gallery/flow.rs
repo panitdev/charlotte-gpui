@@ -1,5 +1,5 @@
 use charlotte_gpui::{
-    Button, ButtonVariant, Card, Input, OverlayStack, TextState, Theme,
+    Button, ButtonVariant, Card, Input, InputState, OverlayStack, Theme,
     labs::{ActionRow, ActionRowGroup, CommandDrawer, Flow, FlowDialog},
 };
 use gpui::{Context, FocusHandle, SharedString, Window, div, prelude::*};
@@ -35,7 +35,7 @@ impl FlowsDemo {
         let restore = self.triggers[index].clone();
         let view = cx.weak_entity();
         let name = cx.new(|cx| {
-            TextState::input()
+            InputState::builder()
                 .default_value(self.name.clone())
                 .build(window, cx)
         });

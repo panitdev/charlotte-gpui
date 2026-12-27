@@ -1,7 +1,7 @@
 //! The demo simulates a save locally. Only a successful attempt replaces the saved data.
 use charlotte_gpui::{
-    Button, ButtonSize, ButtonVariant, Card, CheckState, Checkbox, Input, Switch, TextEvent,
-    TextState, Textarea, Theme, ToggleSize,
+    Button, ButtonSize, ButtonVariant, Card, CheckState, Checkbox, Input, InputState, Switch,
+    TextEvent, Textarea, TextareaState, Theme, ToggleSize,
 };
 use gpui::{App, Context, Entity, SharedString, Window, div, prelude::*};
 use std::time::Duration;
@@ -58,8 +58,8 @@ impl Status {
 
 pub struct Settings {
     pub theme: Theme,
-    name: Entity<TextState>,
-    bio: Entity<TextState>,
+    name: Entity<InputState>,
+    bio: Entity<TextareaState>,
     draft: Profile,
     saved: Profile,
     status: Status,
@@ -81,13 +81,13 @@ impl Settings {
             channels: [true, false],
         };
         let name = cx.new(|cx| {
-            TextState::input()
+            InputState::builder()
                 .default_value(saved.name.clone())
                 .placeholder("Your name")
                 .build(window, cx)
         });
         let bio = cx.new(|cx| {
-            TextState::textarea()
+            TextareaState::builder()
                 .placeholder("A few words about you")
                 .build(window, cx)
         });
@@ -97,7 +97,7 @@ impl Settings {
                 this.edited(cx);
             }
             TextEvent::Submit(_) => this.save(cx),
-            TextEvent::Focus | TextEvent::Blur => cx.notify(),
+            _ => cx.notify(),
         })
         .detach();
         cx.subscribe(&bio, |this, _, event: &TextEvent, cx| {

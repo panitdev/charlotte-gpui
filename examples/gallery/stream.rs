@@ -1,6 +1,6 @@
 //! Local, deterministic replies. The gallery owns the queue and its timer.
 use charlotte_gpui::{
-    Button, ButtonSize, ButtonVariant, OverlayStack, TextState, Theme,
+    Button, ButtonSize, ButtonVariant, OverlayStack, TextareaState, Theme,
     labs::{AgentChat, AgentRun, AgentStep, AgentStepState, StreamText},
 };
 use gpui::{Context, Entity, FontWeight, SharedString, Task, Window, div, prelude::*, px};
@@ -18,7 +18,7 @@ struct Turn {
 
 pub struct Stream {
     pub theme: Theme,
-    draft: Entity<TextState>,
+    draft: Entity<TextareaState>,
     turns: Vec<Turn>,
     active: usize,
     timer: Option<Task<()>>,
@@ -27,7 +27,7 @@ pub struct Stream {
 impl Stream {
     pub fn new(_stack: OverlayStack, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let draft = cx.new(|cx| {
-            TextState::textarea()
+            TextareaState::builder()
                 .max_rows(8)
                 .default_value(PREVIEW)
                 .placeholder("Message the agent")

@@ -13,7 +13,7 @@ pub use components::{
     TableColumn, TableDensity, TableRow, TableVariant, Textarea, ToggleSize,
 };
 pub use overlay::{OverlayHost, OverlayStack};
-pub use text::{TextEvent, TextState};
+pub use text::{InputState, TextEvent, TextareaState};
 pub use theme::Theme;
 
 /// Experimental components available with the `labs` feature.

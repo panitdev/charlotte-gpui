@@ -1,3 +1,4 @@
+use super::preview::{self, Kind};
 use crate::{
     InputState, Label, TextareaState, Theme,
     motion::{self, Spring},
@@ -282,7 +283,8 @@ impl RenderOnce for Input {
         let theme = self.theme;
         let focus = state.focus_handle(cx);
         let focused = focus.is_focused(window) && !self.disabled;
-        let masked = editor.read(cx).presentation().is_masked();
+        let presentation = editor.read(cx).presentation();
+        let masked = presentation.is_masked();
         let value = state.value(cx);
         let status = status(
             &value,
@@ -327,11 +329,24 @@ impl RenderOnce for Input {
         let badge_state = anim.badge;
         let shown = anim.shown.clone();
         let message_height = anim.message_height.max(16.);
+        let caption = self.label.clone();
+        let empty = value.is_empty();
         let frame = div()
             .flex()
             .items_center()
             .w_full()
             .min_h(px(45.))
+            .on_prepaint(move |rect, _, cx| {
+                preview::record(cx, rect, Kind::Input, || {
+                    if value.is_empty() {
+                        presentation.placeholder().clone()
+                    } else if masked {
+                        "••••".into()
+                    } else {
+                        value
+                    }
+                })
+            })
             .rounded_full()
             .border_1()
             .border_color(theme.border)
@@ -373,7 +388,7 @@ impl RenderOnce for Input {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .when(value.is_empty() && !self.disabled, |el| el.opacity(0.7))
+                    .when(empty && !self.disabled, |el| el.opacity(0.7))
                     .child(
                         NativeInput::new(&editor)
                             .when(masked, |el| el.content_type(InputContentType::Password))
@@ -418,6 +433,9 @@ impl RenderOnce for Input {
                 |el| {
                     let label = div()
                         .id("caption")
+                        .on_prepaint(move |rect, _, cx| {
+                            preview::record(cx, rect, Kind::Caption, || caption)
+                        })
                         .flex()
                         .items_center()
                         .gap(px(2.))
@@ -637,6 +655,7 @@ impl RenderOnce for Textarea {
         let height = height.filter(|_| self.resizable);
         let measure = layout.clone();
         let click_focus = focus.clone();
+        let text = editor.clone();
         let field = div()
             .id("field")
             .relative()
@@ -703,6 +722,7 @@ impl RenderOnce for Textarea {
             )
             .when(self.resizable, |el| el.child(resize_handle(layout, theme)))
             .on_prepaint(move |bounds, _, cx| {
+                preview::record(cx, bounds, Kind::Textarea, || text.read(cx).value());
                 measure.update(cx, |s, _| s.measured = bounds.size.height)
             });
         div()

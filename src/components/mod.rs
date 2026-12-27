@@ -4,6 +4,7 @@ mod dialog;
 mod input;
 mod label;
 mod menu;
+mod preview;
 mod table;
 mod toggle;
 

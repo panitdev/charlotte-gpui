@@ -213,6 +213,9 @@ impl<const ALERT: bool> Modal<ALERT> {
                 // Only static chrome and labels survive dismissal. The custom body
                 // can own arbitrary focus handles, editors and application callbacks.
                 let exit = transition.clone();
+                let preview = super::preview::Preview::default();
+                let fields = preview.clone();
+                let show_close = self.show_close;
                 let title = self.title.clone();
                 let description = self.description.clone();
                 let theme = self.theme;
@@ -288,6 +291,17 @@ impl<const ALERT: bool> Modal<ALERT> {
                                             )
                                         })
                                         .child(div().flex_1())
+                                        .child(fields.draw(bounds, theme))
+                                        .when(show_close, |el| {
+                                            el.child(
+                                                div()
+                                                    .absolute()
+                                                    .top_3()
+                                                    .right_4()
+                                                    .text_sm()
+                                                    .child("×"),
+                                            )
+                                        })
                                         .child(
                                             div()
                                                 .flex()
@@ -360,7 +374,9 @@ impl<const ALERT: bool> Modal<ALERT> {
                             .gap_4()
                             .p_6()
                             .child(header)
-                            .when_some(self.body.as_ref(), |el, body| el.child(body(window, cx)))
+                            .when_some(self.body.as_ref(), |el, body| {
+                                preview.body(el, body(window, cx))
+                            })
                             .child(self.footer(cancel_text, sheet, &cancel, &owner, layer)),
                     )
                     .when(self.show_close, |el| {

@@ -1,12 +1,14 @@
 use gpui::{
     AnyElement, App, Div, ElementId, FocusHandle, FontWeight, Window, div, prelude::*, relative,
 };
+use gpui_component::ElementExt;
 
 /// A field caption. Pass the same focus handle to the editor and the label.
 #[derive(IntoElement)]
 pub struct Label {
     id: ElementId,
     content: Div,
+    caption: Option<gpui::SharedString>,
     target: Option<FocusHandle>,
     disabled: bool,
 }
@@ -22,6 +24,7 @@ impl Label {
                 .text_sm()
                 .line_height(relative(1.))
                 .font_weight(FontWeight::MEDIUM),
+            caption: None,
             target: None,
             disabled: false,
         }
@@ -40,13 +43,28 @@ impl Label {
 
 impl ParentElement for Label {
     fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
-        self.content.extend(elements);
+        for mut el in elements {
+            if self.caption.is_none() {
+                self.caption = el
+                    .downcast_mut::<gpui::SharedString>()
+                    .cloned()
+                    .or_else(|| el.downcast_mut::<&'static str>().map(|s| (*s).into()));
+            }
+            self.content.extend([el]);
+        }
     }
 }
 
 impl RenderOnce for Label {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let label = self.content.id(self.id);
+        let label = self
+            .content
+            .id(self.id)
+            .when_some(self.caption, |el, text| {
+                el.on_prepaint(move |rect, _, cx| {
+                    super::preview::record(cx, rect, super::preview::Kind::Caption, || text)
+                })
+            });
         if self.disabled {
             return label.opacity(0.5).cursor_not_allowed();
         }

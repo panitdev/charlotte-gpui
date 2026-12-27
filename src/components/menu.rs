@@ -15,6 +15,7 @@ use crate::{
     overlay::{LayerKind, OverlayStack, Transition, at_trigger, place_popup},
     theme::{self, Theme},
 };
+use gpui_component::ElementExt;
 
 type Command = Box<dyn Fn(&mut Window, &mut App)>;
 type Change = Box<dyn Fn(SharedString, &mut Window, &mut App)>;
@@ -441,8 +442,12 @@ impl RenderOnce for Select {
         } else {
             trigger.menu.id.clone()
         };
+        let display = label.clone();
         let button = div()
             .id(id)
+            .on_prepaint(move |rect, _, cx| {
+                super::preview::record(cx, rect, super::preview::Kind::Select, || display)
+            })
             .role(Role::ComboBox)
             .aria_label(label.clone())
             .aria_expanded(expanded)

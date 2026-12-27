@@ -6,7 +6,7 @@
 
 ## 1. 공개 전 결정
 
-- [x] Charlotte GPUI 포트는 `MIT OR Apache-2.0`으로 제공한다. 원본 React 저장소의 라이선스는 변경하지 않는다.
+- [x] Charlotte GPUI 포트는 `MIT OR Apache-2.0`으로 제공한다. 원본 [Charlotte](https://github.com/panitdev/charlotte)는 같은 저작권자가 MIT로 공개했다(`a87b478`).
 - [x] 공개 저장소는 [panitdev/charlotte-gpui](https://github.com/panitdev/charlotte-gpui)로 정했다.
 - [ ] 게시 직전에 crates.io 이름과 게시 계정의 권한을 확인한다.
 

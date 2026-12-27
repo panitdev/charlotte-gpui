@@ -135,6 +135,6 @@ Cargo는 `"0.1.0"`을 `0.1.x`로 해석하므로 `cargo update`로 호환되지 
 
 ## 라이선스와 자산
 
-Charlotte GPUI 포트는 MIT 또는 Apache-2.0 중 하나를 선택해 사용할 수 있다(`MIT OR Apache-2.0`). 이 조건은 이 저장소의 GPUI 포트에만 적용된다.
+Charlotte GPUI 포트는 MIT 또는 Apache-2.0 중 하나를 선택해 사용할 수 있다(`MIT OR Apache-2.0`). 원본 React 컴포넌트인 [Charlotte](https://github.com/panitdev/charlotte)는 MIT로 제공한다.
 
 GPUI, gpui_platform, gpui-component의 패키지 메타데이터는 Apache-2.0이다. 시스템 글꼴과 문자 기호를 사용하며 폰트 파일이나 외부 아이콘 묶음을 배포하지 않는다. 앱이 추가하는 글꼴과 아이콘의 재배포 조건은 해당 자산의 라이선스를 따른다.

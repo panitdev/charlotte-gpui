@@ -44,6 +44,7 @@ struct Layer {
     stack: OverlayStack,
     content: Rc<Content>,
     keys: Rc<Keys>,
+    escape: bool,
 }
 
 impl RenderOnce for Layer {
@@ -60,7 +61,7 @@ impl RenderOnce for Layer {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
                     window.prevent_default();
-                    if !event.is_held {
+                    if self.escape && !event.is_held {
                         self.stack.close(window, cx);
                     }
                 } else {
@@ -136,6 +137,18 @@ impl OverlayStack {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.push(restore, true, keys, render, window, cx);
+    }
+
+    pub(crate) fn push(
+        &self,
+        restore: FocusHandle,
+        escape: bool,
+        keys: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
+        render: impl Fn(&FocusHandle, &mut Window, &mut App) -> AnyElement + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         if window.window_handle().window_id() != self.window {
             return;
         }
@@ -150,6 +163,7 @@ impl OverlayStack {
                 stack: self.clone(),
                 content: Rc::new(render),
                 keys: Rc::new(keys),
+                escape,
             });
             cx.notify();
         });

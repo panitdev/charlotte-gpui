@@ -18,6 +18,9 @@ use overlays::Overlays;
 #[path = "gallery/ambient.rs"]
 mod ambient;
 #[cfg(feature = "labs")]
+#[path = "gallery/flow.rs"]
+mod flow;
+#[cfg(feature = "labs")]
 #[path = "gallery/navigation.rs"]
 mod navigation;
 
@@ -37,6 +40,8 @@ struct Gallery {
     lab: usize,
     #[cfg(feature = "labs")]
     navigation: Entity<navigation::Navigation>,
+    #[cfg(feature = "labs")]
+    flow: Entity<flow::FlowsDemo>,
     #[cfg(feature = "labs")]
     ambient: Entity<ambient::Ambient>,
     host: Entity<OverlayHost>,
@@ -146,6 +151,11 @@ impl Render for Gallery {
                                         palette.apply(cx);
                                         #[cfg(feature = "labs")]
                                         this.navigation.update(cx, |page, cx| {
+                                            page.theme = palette;
+                                            cx.notify();
+                                        });
+                                        #[cfg(feature = "labs")]
+                                        this.flow.update(cx, |page, cx| {
                                             page.theme = palette;
                                             cx.notify();
                                         });
@@ -306,7 +316,7 @@ impl Render for Gallery {
         let content = content.when(self.page == Page::Labs, |el| {
             el.child(
                 row().mt_5().mb_3().children(
-                    ["Navigation", "Ambient"]
+                    ["Navigation", "Flows", "Ambient"]
                         .into_iter()
                         .enumerate()
                         .map(|(index, title)| {
@@ -328,7 +338,8 @@ impl Render for Gallery {
             )
             .child(match self.lab {
                 0 => self.navigation.clone().into_any_element(),
-                1 => self.ambient.clone().into_any_element(),
+                1 => self.flow.clone().into_any_element(),
+                2 => self.ambient.clone().into_any_element(),
                 _ => unreachable!(),
             })
         });
@@ -371,6 +382,8 @@ fn main() {
                     lab: 0,
                     #[cfg(feature = "labs")]
                     navigation: cx.new(|cx| navigation::Navigation::new(stack.clone(), window, cx)),
+                    #[cfg(feature = "labs")]
+                    flow: cx.new(|cx| flow::FlowsDemo::new(stack.clone(), window, cx)),
                     #[cfg(feature = "labs")]
                     ambient: cx.new(|cx| ambient::Ambient::new(stack.clone(), window, cx)),
                     overlays: cx.new(|cx| Overlays::new(stack, window, cx)),

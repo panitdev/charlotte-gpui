@@ -10,5 +10,6 @@ pub use navigation::{
     ActionRow, ActionRowGroup, Collapsible, Sidebar, SidebarItem, SidebarSection, SidebarState,
 };
 pub use stream::{
-    AgentChat, AgentRun, AgentStep, AgentStepState, AgentThinkingMode, StreamOptions, StreamText,
+    AgentChat, AgentRun, AgentStep, AgentStepState, AgentThinkingMode, ChatPosition,
+    ChatScrollHandle, StreamOptions, StreamText,
 };

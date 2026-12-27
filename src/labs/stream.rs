@@ -5,7 +5,14 @@ use gpui::{
     AnyElement, App, ElementId, Entity, HighlightStyle, ScrollHandle, SharedString, StyledText,
     Window, div, point, prelude::*, px, relative, rgb,
 };
-use std::{collections::VecDeque, ops::Range, rc::Rc, time::Instant};
+use gpui_component::ElementExt;
+use std::{
+    cell::RefCell,
+    collections::{HashSet, VecDeque},
+    ops::Range,
+    rc::Rc,
+    time::Instant,
+};
 
 /// Durations in milliseconds. Set `burst_threshold` to None to always trickle.
 #[derive(Clone, Copy, Debug)]
@@ -1164,11 +1171,70 @@ mod run_motion_tests {
     }
 }
 
+/// Top visible turn and the fraction hidden above the viewport.
+/// Keep stable IDs across reloads and prepends.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct ChatPosition {
+    pub turn: ElementId,
+    pub fraction: f32,
+}
+
+impl ChatPosition {
+    pub fn new(turn: impl Into<ElementId>, fraction: f32) -> Self {
+        Self {
+            turn: turn.into(),
+            fraction: if fraction.is_finite() {
+                fraction.clamp(0., 1.)
+            } else {
+                0.
+            },
+        }
+    }
+}
+
+#[derive(Default)]
+struct Bookmark {
+    current: Option<ChatPosition>,
+    pending: Option<ChatPosition>,
+}
+
+/// Keep one handle per conversation, outside the rendered view.
+#[derive(Clone, Default)]
+pub struct ChatScrollHandle(Rc<RefCell<Bookmark>>);
+
+impl ChatScrollHandle {
+    /// The position after the last nonempty layout, even after unmounting.
+    pub fn position(&self) -> Option<ChatPosition> {
+        self.0.borrow().current.clone()
+    }
+
+    /// Restore on the next render containing this turn. Notify the owner if
+    /// already mounted. A newer request replaces a pending one.
+    pub fn restore(&self, position: ChatPosition) {
+        self.0.borrow_mut().pending = Some(ChatPosition::new(position.turn, position.fraction));
+    }
+
+    /// Cancel a pending restore, for example when history is exhausted.
+    pub fn cancel_restore(&self) {
+        self.0.borrow_mut().pending = None;
+    }
+
+    fn resolve(&self, rows: &[(ElementId, bool)]) -> Option<(usize, f32, f32)> {
+        let mut bookmark = self.0.borrow_mut();
+        let saved = bookmark.pending.as_ref()?;
+        let index = rows.iter().position(|(id, _)| *id == saved.turn)?;
+        let fraction = saved.fraction;
+        bookmark.pending = None;
+        Some((index, fraction, 0.))
+    }
+}
+
 #[derive(Default)]
 struct Follow {
     scroll: ScrollHandle,
     rows: Vec<(ElementId, bool)>,
-    last_read: Option<ElementId>,
+    unread: HashSet<ElementId>,
     jump: bool,
     initialized: bool,
     returning: Option<(Instant, f32)>,
@@ -1318,7 +1384,12 @@ enum ChatBody {
 
 // A reply may arrive before several queued prompts. Their IDs already exist,
 // so only newly mounted turns after the first unanswered prompt enter.
-fn fresh_start(initialized: bool, old: &[(ElementId, bool)], next: &[(ElementId, bool)]) -> usize {
+fn fresh_start(
+    initialized: bool,
+    old: &[(ElementId, bool)],
+    next: &[(ElementId, bool)],
+    history: usize,
+) -> usize {
     let end = old.iter().rposition(|(_, turn)| *turn).map_or(0, |i| i + 1);
     match old.get(end).or_else(|| old.last()) {
         Some((tail, _)) => next
@@ -1328,6 +1399,7 @@ fn fresh_start(initialized: bool, old: &[(ElementId, bool)], next: &[(ElementId,
         None if initialized => 0,
         None => next.len(),
     }
+    .max(history.min(next.len()))
 }
 
 #[derive(IntoElement)]
@@ -1838,12 +1910,28 @@ fn following(remaining: f32) -> bool {
     remaining < 48.
 }
 
-fn unread(rows: &[(ElementId, bool)], last: &ElementId) -> usize {
-    rows.iter()
-        .rev()
-        .take_while(|(id, _)| id != last)
-        .filter(|(_, reply)| *reply)
-        .count()
+impl Follow {
+    fn update_unread(
+        &mut self,
+        rows: &[(ElementId, bool)],
+        fresh: usize,
+        following: bool,
+    ) -> usize {
+        if following {
+            self.unread.clear();
+        } else if self.rows != rows {
+            // A reply can precede an already queued prompt. Count its ID once,
+            // without depending on an earlier reply to serve as a sentinel.
+            let mut next = HashSet::new();
+            for (i, (id, reply)) in rows.iter().enumerate() {
+                if *reply && (i >= fresh || self.unread.contains(id)) {
+                    next.insert(id.clone());
+                }
+            }
+            self.unread = next;
+        }
+        self.unread.len()
+    }
 }
 
 fn anchor_offset(top: f32, height: f32, fraction: f32, max: f32) -> f32 {
@@ -1865,6 +1953,8 @@ pub struct AgentChat {
     theme: Theme,
     rows: Vec<(ElementId, bool)>,
     children: Vec<ChatBody>,
+    history_len: usize,
+    handle: Option<ChatScrollHandle>,
     composer: Option<Composer>,
     stop: Option<Button>,
     sending: bool,
@@ -1878,6 +1968,8 @@ impl AgentChat {
             theme,
             rows: vec![],
             children: vec![],
+            history_len: 0,
+            handle: None,
             composer: None,
             stop: None,
             sending: false,
@@ -1888,8 +1980,18 @@ impl AgentChat {
         self.height = px;
         self
     }
-    fn row(mut self, id: ElementId, body: ChatBody) -> Self {
-        self.rows.push((id, !matches!(body, ChatBody::Prompt(..))));
+    /// Treat the first `count` rows (including prompts and metadata) as loaded
+    /// history. They enter without reveal, simulated typing or new unread IDs.
+    pub fn history_len(mut self, count: usize) -> Self {
+        self.history_len = count;
+        self
+    }
+    pub fn scroll_handle(mut self, handle: &ChatScrollHandle) -> Self {
+        self.handle = Some(handle.clone());
+        self
+    }
+    fn row(mut self, id: ElementId, body: ChatBody, reply: bool) -> Self {
+        self.rows.push((id, reply));
         self.children.push(body);
         self
     }
@@ -1899,10 +2001,16 @@ impl AgentChat {
         text: impl Into<SharedString>,
         queued: bool,
     ) -> Self {
-        self.row(id.into(), ChatBody::Prompt(text.into(), queued))
+        self.row(id.into(), ChatBody::Prompt(text.into(), queued), false)
     }
+    /// A non-reply row such as an actor header, timestamp or approval.
+    pub fn metadata(self, id: impl Into<ElementId>, body: impl IntoElement) -> Self {
+        self.row(id.into(), ChatBody::Custom(body.into_any_element()), false)
+    }
+
+    /// A custom agent reply. Counts as one unread reply while detached.
     pub fn turn(self, id: impl Into<ElementId>, body: impl IntoElement) -> Self {
-        self.row(id.into(), ChatBody::Custom(body.into_any_element()))
+        self.row(id.into(), ChatBody::Custom(body.into_any_element()), true)
     }
     /// Pass None while waiting for the first token. Leave the ID unchanged.
     pub fn reply(
@@ -1911,7 +2019,7 @@ impl AgentChat {
         text: Option<SharedString>,
         streaming: bool,
     ) -> Self {
-        self.row(id.into(), ChatBody::Reply(text, streaming))
+        self.row(id.into(), ChatBody::Reply(text, streaming), true)
     }
     /// Enter sends, Shift+Enter inserts a newline. The callback owns submission
     /// and can restore the cleared draft if the request fails.
@@ -1959,9 +2067,16 @@ impl RenderOnce for AgentChat {
                 let h = f32::from(scroll.bounds_for_item(ix)?.size.height);
                 Some((i, -f32::from(dy) / h.max(1.), h))
             });
-            let fresh = fresh_start(s.initialized, &s.rows, &self.rows);
+            let fresh = fresh_start(s.initialized, &s.rows, &self.rows,self.history_len);
             s.initialized = true;
+            let restored=self.handle.as_ref().and_then(|handle|handle.resolve(&self.rows));
+            let anchor=restored.or(anchor);
             let jump = std::mem::take(&mut s.jump);
+            if restored.is_some(){
+                s.returning=None;
+                s.pending=None;
+                s.flight=None;
+            }
             if reduced {
                 s.flight = None;
                 s.pending = None;
@@ -2004,7 +2119,7 @@ impl RenderOnce for AgentChat {
                 }
             });
             let jump = jump || anchor.is_none() || returning.is_some();
-            let follow = jump || following(distance);
+            let follow = restored.is_none() && (jump || following(distance));
             if follow {
                 // Let small trackpad deltas accumulate across frames. Snapping
                 // back on every wheel event would trap readers at the bottom.
@@ -2013,16 +2128,8 @@ impl RenderOnce for AgentChat {
                 } else if jump || distance <= 0. {
                     scroll.scroll_to_bottom();
                 }
-                s.last_read = None;
-            } else if s.last_read.is_none() {
-                s.last_read = s
-                    .rows
-                    .iter()
-                    .rev()
-                    .find(|(_, turn)| *turn)
-                    .map(|(id, _)| id.clone());
             }
-            let count = s.last_read.as_ref().map_or(0, |id| unread(&self.rows, id));
+            let count=s.update_unread(&self.rows,fresh,follow);
             s.rows.clone_from(&self.rows);
             (scroll, anchor.filter(|_| !follow), count, fresh, s.flight.clone(), returning)
         });
@@ -2034,7 +2141,8 @@ impl RenderOnce for AgentChat {
                 .into_iter()
                 .zip(self.children)
                 .enumerate()
-                .map(|(i, ((id, turn), body))| {
+                .map(|(i, ((id, _), body))| {
+                    let turn = !matches!(&body, ChatBody::Prompt(..));
                     let mut row = div()
                         .id(id.clone())
                         .flex_none()
@@ -2138,11 +2246,12 @@ impl RenderOnce for AgentChat {
                     if let Some(row) = scroll.bounds_for_item(i) {
                         // If text is appended to the very row being read, keep
                         // its pixel inset. Only scale the inset on a rewrap.
-                        let height = if previous.width == scroll.bounds().size.width {
-                            old_height
-                        } else {
-                            f32::from(row.size.height)
-                        };
+                        let height =
+                            if old_height > 0. && previous.width == scroll.bounds().size.width {
+                                old_height
+                            } else {
+                                f32::from(row.size.height)
+                            };
                         let y = anchor_offset(
                             f32::from(row.top() - scroll.bounds().top()),
                             height,
@@ -2193,6 +2302,23 @@ impl RenderOnce for AgentChat {
             });
         }
         panel = panel.child(viewport);
+        if let Some(handle) = self.handle {
+            let saved = state.clone();
+
+            panel = panel.on_prepaint(move |_, _, cx| {
+                let state = saved.read(cx);
+                let (ix, dy) = state.scroll.logical_scroll_top();
+                if let Some((id, _)) = state.rows.get(ix)
+                    && let Some(row) = state.scroll.bounds_for_item(ix)
+                {
+                    handle.0.borrow_mut().current = Some(ChatPosition::new(
+                        id.clone(),
+                        -f32::from(dy) / f32::from(row.size.height).max(1.),
+                    ));
+                }
+            });
+        }
+
         if let Some(Composer { draft, send }) = self.composer {
             let sending = self.sending;
             let stop = self
@@ -2298,10 +2424,10 @@ mod tests {
             (2.into(), false),
             (3.into(), true),
         ];
-        assert_eq!(fresh_start(false, &[], &old), 1);
-        assert_eq!(fresh_start(true, &old, &next), 2);
-        assert_eq!(fresh_start(true, &next, &next), 4);
-        assert_eq!(fresh_start(true, &next, &old), 1);
+        assert_eq!(fresh_start(false, &[], &old, 0), 1);
+        assert_eq!(fresh_start(true, &old, &next, 0), 2);
+        assert_eq!(fresh_start(true, &next, &next, 0), 4);
+        assert_eq!(fresh_start(true, &next, &old, 0), 1);
         let queued = [(1.into(), true), (2.into(), false), (4.into(), false)];
         let activated = [
             (1.into(), true),
@@ -2309,7 +2435,7 @@ mod tests {
             (3.into(), true),
             (4.into(), false),
         ];
-        assert_eq!(fresh_start(true, &queued, &activated), 2);
+        assert_eq!(fresh_start(true, &queued, &activated, 0), 2);
         assert_eq!(lift(0.), 0.);
         assert_eq!(lift(LANDING), 1.);
     }
@@ -2378,7 +2504,32 @@ mod tests {
             (2.into(), false),
             (3.into(), true),
         ];
-        assert_eq!(unread(&rows, &1.into()), 1);
-        assert_eq!(unread(&rows, &3.into()), 0);
+        let mut state = Follow::default();
+        assert_eq!(state.update_unread(&rows, 2, false), 1);
+        assert_eq!(state.update_unread(&rows, 4, true), 0);
+    }
+
+    #[test]
+    fn loaded_history_skips_reveal() {
+        let history = [(1.into(), true)];
+        assert_eq!(fresh_start(true, &[], &history, 1), 1);
+    }
+    #[test]
+    fn first_reply_after_a_prompt_counts() {
+        let mut state = Follow {
+            initialized: true,
+            rows: vec![(1.into(), false)],
+            ..Default::default()
+        };
+        let chat = AgentChat::new("chat", Theme::light())
+            .user(1, "long", false)
+            .metadata(2, div())
+            .reply(3, None, true);
+        let fresh = fresh_start(true, &state.rows, &chat.rows, 0);
+        assert_eq!(state.update_unread(&chat.rows, fresh, false), 1);
+        state.rows = chat.rows.clone();
+        let next = chat.metadata(4, div()).turn(5, div());
+        assert_eq!(state.update_unread(&next.rows, 3, false), 2);
+        assert_eq!(state.update_unread(&next.rows, 5, true), 0);
     }
 }

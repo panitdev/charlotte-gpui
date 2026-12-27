@@ -650,3 +650,48 @@ fn label_overrides_fall_back_to_english() {
         },
     );
 }
+
+#[cfg(feature = "labs")]
+#[test]
+#[ignore = "requires a Linux display"]
+fn chat_restores_by_turn_after_async_history_and_prepend() {
+    mount(
+        |_, _| {
+            let handle = ChatScrollHandle::default();
+            let phase = Rc::new(Cell::new(0usize));
+            let state = (handle.clone(), phase.clone());
+            handle.restore(ChatPosition::new(4, 0.35));
+            (
+                state,
+                Box::new(move |_, _| {
+                    let n = phase.get();
+                    let mut chat = AgentChat::new(("chat", n), Theme::light())
+                        .height(180.)
+                        .scroll_handle(&handle)
+                        .history_len(12);
+                    if n > 0 {
+                        for i in (if n == 1 { 2 } else { 0 })..12usize {
+                            chat = chat.metadata(
+                                i,
+                                div().w_full().h(gpui::px(if n == 1 { 100. } else { 135. })),
+                            );
+                        }
+                    }
+                    chat.into_any_element()
+                }),
+            )
+        },
+        |w, cx, (handle, phase)| {
+            assert!(handle.position().is_none());
+            for n in [1, 2] {
+                phase.set(n);
+                draw(w, cx);
+                draw(w, cx);
+                let pos = handle.position().unwrap();
+                assert_eq!(pos.turn, 4usize.into());
+                assert!((pos.fraction - 0.35).abs() < 0.01, "{pos:?}");
+                handle.restore(pos);
+            }
+        },
+    );
+}

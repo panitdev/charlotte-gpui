@@ -238,6 +238,7 @@ impl ButtonState {
     }
 
     fn advance(&mut self, button: &Button, reduced: bool, dt: f32) -> bool {
+        self.lens.dark = button.theme.is_dark;
         let glass = button.variant != ButtonVariant::Link;
         if !button.enabled() {
             self.lens.release(true, false);

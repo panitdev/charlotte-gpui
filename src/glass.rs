@@ -33,6 +33,7 @@ pub(crate) struct Motion {
     stretch_y: Spring,
     bloom: Spring,
     pub(crate) flash: f32,
+    pub(crate) dark: bool,
 }
 
 impl Motion {
@@ -69,6 +70,10 @@ impl Motion {
         lens.width *= thumb.0 / 25.;
         lens.height *= thumb.1 / 16.;
         lens.center = (center_x, dimensions.1 / 2.);
+        // Use the physical thumb position, including for right-to-left tracks.
+        if self.dark {
+            lens.light = Some((-0.36 + (center_x / dimensions.0 - 0.5) * 1.4, -0.61));
+        }
         let surface = Surface {
             dimensions,
             gray: 0,
@@ -235,6 +240,8 @@ struct Lens {
     height: f32,
     mix: f32,
     button_glass: bool,
+    // Reflection center in normalized lens coordinates, dark surfaces only.
+    light: Option<(f32, f32)>,
 }
 
 impl Lens {
@@ -266,6 +273,9 @@ impl Lens {
             height: h * sy / sx.sqrt(),
             mix: bloom.min(1.),
             button_glass,
+            light: state
+                .dark
+                .then_some((-0.38 + 0.09 * state.x.value, -0.62 + 0.055 * state.y.value)),
         }
     }
 
@@ -290,10 +300,48 @@ impl Lens {
         let curvature = (distance / radius).min(1.);
         // Leave a translucent lip outside a solid fill. A strong inward
         // displacement otherwise extends the same flat color to the very edge.
-        let strength = if self.button_glass { 0.17 } else { 0.29 };
+        let strength = if self.light.is_some() {
+            // Concentrate displacement at the lip, leaving the text area clear.
+            0.34 * curvature * curvature
+        } else if self.button_glass {
+            0.17
+        } else {
+            0.29
+        };
         let bend = strength * curvature * curvature * self.mix;
         let sample_x = self.center.0 + x - bend * nx;
         let sample_y = self.center.1 + y - bend * ny;
+        if let (Some((lx, ly)), Some(color)) = (self.light, tint) {
+            // A broad tilted softbox and a smaller reflection on the far edge.
+            // The compact lobes taper to zero rather than tracing the full rim.
+            let u = 2. * x / self.width;
+            let v = 2. * y / self.height;
+            let lobe = |a: f32, b: f32| (1. - a * a - b * b).max(0.).powi(2);
+            let key = lobe((u - lx) * 1.25, (v - ly + 0.24 * (u - lx)) * 1.65);
+            let edge = (1. - inset / 1.55).clamp(0., 1.);
+            let upper = lobe((u - lx + 0.19) * 1.55, (v + 0.88) * 1.6);
+            let bounce = lobe((u + 0.65 * lx - 0.34) * 1.8, (v - 0.85) * 2.4);
+            let sheen = (0.025
+                + 0.30 * key
+                + 0.095 * bounce
+                + edge * (0.065 + 0.88 * upper + 0.48 * bounce))
+                .min(1.);
+            let (w, h) = surface.dimensions;
+            let (dx, dy) = normal(sample_x - w * 0.5, sample_y - h * 0.5, w, h);
+            let inside = ((w.min(h) * 0.5 - dx.hypot(dy)) * 0.26 + 0.5).clamp(0., 1.);
+            let base = color.a * inside * (1. - sheen);
+            let opacity = base + sheen;
+            let shade = 1. - 0.10 * curvature.powi(3);
+            // A cool leading reflection and a faint violet return, in BGRA.
+            let channel =
+                |c: f32, light: f32| ((c * shade * base + light * sheen) * 255. / opacity) as u8;
+            return Rgba([
+                channel(color.b, 1.),
+                channel(color.g, 0.96 - 0.12 * bounce),
+                channel(color.r, 0.89 + 0.06 * bounce),
+                (255. * self.mix * coverage * opacity) as u8,
+            ]);
+        }
         // Highlights follow the stretched capsule, with a weaker lower rim.
         let light = ((-0.55 * nx - 0.84 * ny) / radius).clamp(-1., 1.);
         let rim = (1.4 - inset).clamp(0., 1.);
@@ -349,7 +397,7 @@ impl Lens {
         RgbaImage::from_fn(w, h, |i, j| {
             let x = ((i as f32 + 0.5) / w as f32 - 0.5) * self.width;
             let y = ((j as f32 + 0.5) / h as f32 - 0.5) * self.height;
-            if tint.is_some() && x >= left && x <= right {
+            if self.light.is_none() && tint.is_some() && x >= left && x <= right {
                 if row.0 != j {
                     row = (j, self.pixel(surface, tint, x, y, scale));
                 }
@@ -403,7 +451,14 @@ impl Lens {
         if solid.is_none() && self.mix == 0. {
             return;
         }
-        if self.button_glass {
+        if self.light.is_some() {
+            let rest = if solid.is_some() { 1. - self.mix } else { 0. };
+            let alpha = 0.20 * rest + 0.14 * self.mix;
+            let shadow =
+                BoxShadow::new(px(0.), px(1.5 - 0.75 * rest), rgb(0).opacity(alpha).into())
+                    .blur_radius(px(4. - 2.75 * rest));
+            window.paint_drop_shadows(thumb, corners.into(), &[shadow]);
+        } else if self.button_glass {
             window.paint_drop_shadows(
                 thumb,
                 corners.into(),
@@ -791,6 +846,31 @@ mod tests {
     }
 
     #[test]
+    fn dark_reflection_is_localized_and_follows_drag() {
+        let mut state = Motion {
+            dark: true,
+            ..Motion::default()
+        };
+        state.bloom.set(1.);
+        state.press(at(0.));
+        let surface = Surface {
+            dimensions: BUTTON,
+            gray: 23,
+            stripes: false,
+        };
+        let tint = Some(rgb(0x171717));
+        let held = Lens::new(&state, true);
+        let image = held.rasterize(surface, tint, 1.);
+        let left = image.get_pixel(41, 11);
+        assert!(left[0] > image.get_pixel(89, 11)[0] + 30);
+        assert!(left[0] > left[2]);
+        state.drag(at(30.), true);
+        let moved = Lens::new(&state, true);
+        let center = |lens: Lens| lens.pixel(surface, tint, 0., -16., 2.)[0];
+        assert!(center(moved) > center(held));
+    }
+
+    #[test]
     fn solid_button_scanlines_match_per_pixel_rendering() {
         let surface = Surface {
             dimensions: BUTTON,
@@ -804,6 +884,7 @@ mod tests {
             height: 50.,
             mix: 0.9,
             button_glass: true,
+            light: None,
         };
         let image = lens.rasterize(surface, tint, 2.);
         for (i, j, pixel) in image.enumerate_pixels() {
@@ -826,6 +907,7 @@ mod tests {
             height: 24.,
             mix: 1.,
             button_glass: false,
+            light: None,
         };
         assert_eq!(lens.pixel(surface, None, 17., 10., 1.)[3], 0);
         assert!(lens.pixel(surface, None, 0., 0., 1.)[0] > 220);

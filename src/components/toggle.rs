@@ -321,6 +321,7 @@ impl<V: Copy + From<bool> + Into<CheckState> + 'static> RenderOnce for Toggle<V>
             if let Some(value) = controlled {
                 state.value = value;
             }
+            state.lens.dark = theme.is_dark;
             if state.advance(switch, self.disabled || !window.is_window_active(), reduced) {
                 window.request_animation_frame();
             }

@@ -5,10 +5,15 @@ pub const DEFAULT_EASE: [f32; 4] = [0.22, 1., 0.36, 1.];
 
 /// Evaluate the CSS cubic Bézier at a normalized elapsed time.
 pub fn ease(time: f32) -> f32 {
+    cubic_bezier(time, DEFAULT_EASE)
+}
+
+/// CSS timing curve with x control points in the inclusive range 0..=1.
+pub fn cubic_bezier(time: f32, points: [f32; 4]) -> f32 {
     if time <= 0. || time >= 1. {
         return time.clamp(0., 1.);
     }
-    let [x1, y1, x2, y2] = DEFAULT_EASE;
+    let [x1, y1, x2, y2] = points;
     let curve = |t: f32, a, b| {
         let u = 1. - t;
         t * (3. * u * (u * a + t * b) + t * t)

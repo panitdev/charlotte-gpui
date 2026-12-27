@@ -48,6 +48,7 @@ pub struct Ambient {
     contained: bool,
     overlay: bool,
     reduced: bool,
+    fast: bool,
     intervals: Intervals,
 }
 
@@ -59,6 +60,7 @@ impl Ambient {
             contained: false,
             overlay: true,
             reduced: false,
+            fast: false,
             intervals: Intervals::default(),
         }
     }
@@ -75,6 +77,7 @@ impl Render for Ambient {
                 ("Overlay", self.overlay),
                 ("Debug", self.debug),
                 ("Reduce motion", paused),
+                ("4× speed", self.fast),
             ]
             .into_iter()
             .enumerate()
@@ -90,7 +93,8 @@ impl Render for Ambient {
                             0 => this.contained = value,
                             1 => this.overlay = value,
                             2 => this.debug = value,
-                            _ => this.reduced = value,
+                            3 => this.reduced = value,
+                            _ => this.fast = value,
                         }
                         this.intervals = Intervals::default();
                         cx.notify();
@@ -114,6 +118,7 @@ impl Render for Ambient {
                 AmbientBackground::new("ambient-preview")
                     .corner_radius(px(theme::RADIUS_XL))
                     .debug(self.debug)
+                    .speed(if self.fast { 4. } else { 1. })
                     .reduced_motion(self.reduced),
             )
             .when(self.overlay, |el| {

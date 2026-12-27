@@ -96,26 +96,39 @@ fn opacity(radius: f32) -> u8 {
     (stops[i] + (stops[i + 1] - stops[i]) * (t - i as f32)).round() as u8
 }
 
-// Invert the x coordinate of CSS cubic-bezier(.45, 0, .55, 1).
-fn ease(x: f32) -> f32 {
-    let mut t = x;
-    for _ in 0..3 {
-        let error = t * (1.35 + t * (-1.05 + 0.7 * t)) - x;
-        t -= error / (1.35 - 2.1 * t * (1. - t));
-    }
-    t * t * (3. - 2. * t)
+fn ease(time: f32) -> f32 {
+    crate::motion::cubic_bezier(time, [0.45, 0., 0.55, 1.])
 }
 
 impl Blob {
-    fn transform(&self, seconds: f32) -> [f32; 3] {
+    fn phase(&self, seconds: f32) -> (usize, f32) {
         let cycle = ((seconds + self.offset) / self.period) % 2.;
         let t = (1. - (cycle - 1.).abs()) * 4.;
         let i = (t as usize).min(3);
-        let k = ease(t - i as f32);
+        (i, ease(t - i as f32))
+    }
+
+    fn transform(&self, seconds: f32) -> [f32; 3] {
+        let (i, k) = self.phase(seconds);
         let rest = [0., 0., 1.];
         let [a, b, c] = self.drift;
         let keys = [rest, a, b, c, rest];
         std::array::from_fn(|j| keys[i][j] + k * (keys[i + 1][j] - keys[i][j]))
+    }
+
+    // A circular gradient is rotationally symmetric, but its debug label
+    // follows the rotating lower-left corner of the fourth CSS layer.
+    fn label_origin(&self, rect: Bounds<Pixels>, seconds: f32) -> gpui::Point<Pixels> {
+        let (i, k) = self.phase(seconds);
+        let angles = [0_f32, 6., -5., 4., 0.];
+        let angle = if self.drift == D {
+            angles[i] + (angles[i + 1] - angles[i]) * k
+        } else {
+            0.
+        };
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let r = rect.size.width / 2.;
+        rect.origin + point(r * (1. - cos - sin), r * (1. + cos - sin))
     }
 
     fn bounds(&self, area: Bounds<Pixels>, viewport: Pixels, seconds: f32) -> Bounds<Pixels> {
@@ -134,17 +147,26 @@ impl Blob {
     }
 }
 
-#[derive(Default)]
 struct Clock {
     last: Option<Instant>,
     elapsed: Duration,
+    rate: f32,
 }
 
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            last: None,
+            elapsed: Duration::ZERO,
+            rate: 1.,
+        }
+    }
+}
 impl Clock {
     // Freeze in place. Resuming skips the entire paused interval.
     fn advance(&mut self, now: Instant, animate: bool) -> f32 {
         if let Some(last) = self.last.filter(|_| animate) {
-            self.elapsed += now.duration_since(last);
+            self.elapsed += now.duration_since(last).mul_f32(self.rate);
         }
         self.last = animate.then_some(now);
         self.elapsed.as_secs_f32()
@@ -160,6 +182,7 @@ pub struct AmbientBackground {
     debug: bool,
     reduced: bool,
     radius: Pixels,
+    rate: f32,
 }
 
 impl AmbientBackground {
@@ -169,6 +192,7 @@ impl AmbientBackground {
             debug: false,
             reduced: false,
             radius: px(0.),
+            rate: 1.,
         }
     }
 
@@ -181,6 +205,17 @@ impl AmbientBackground {
     /// Pause motion locally. The application preference always takes precedence.
     pub fn reduced_motion(mut self, reduced: bool) -> Self {
         self.reduced = reduced;
+        self
+    }
+
+    /// Playback multiplier for inspecting the slow mesh motion. The default
+    /// follows the original 22–34 second cycles. Zero pauses in place.
+    pub fn speed(mut self, rate: f32) -> Self {
+        self.rate = if rate.is_finite() {
+            rate.clamp(0., 10.)
+        } else {
+            1.
+        };
         self
     }
 
@@ -197,8 +232,12 @@ impl RenderOnce for AmbientBackground {
             |_, _, _| (),
             move |area, _, window, cx| {
                 let visible = !area.intersect(&window.content_mask().bounds).is_empty();
-                let animate = visible && !self.reduced && !cx.reduce_motion();
-                let seconds = clock.update(cx, |clock, _| clock.advance(Instant::now(), animate));
+                let animate = visible && self.rate > 0. && !self.reduced && !cx.reduce_motion();
+                let seconds = clock.update(cx, |clock, _| {
+                    let time = clock.advance(Instant::now(), animate);
+                    clock.rate = self.rate;
+                    time
+                });
                 if !visible {
                     return;
                 }
@@ -208,10 +247,20 @@ impl RenderOnce for AmbientBackground {
                 let viewport = window.viewport_size().width;
                 window.paint_quad(fill(area, rgb(0xf7faff)).corner_radii(self.radius));
                 let rects = BLOBS.map(|blob| blob.bounds(area, viewport, seconds));
-                for (rect, image) in rects.into_iter().zip(SPRITES.iter()) {
-                    let _ =
-                        window.paint_image(area, rect, self.radius.into(), image.clone(), 0, false);
-                }
+                // Cropping a 128px atlas tile rounds its UV origin to a whole
+                // texel (several screen pixels). Clip in window coordinates
+                // instead, except when the sprite reaches a rounded corner.
+                window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+                    for (rect, image) in rects.into_iter().zip(SPRITES.iter()) {
+                        let r = self.radius;
+                        let corner = r > px(0.)
+                            && (rect.left() < area.left() + r || rect.right() > area.right() - r)
+                            && (rect.top() < area.top() + r || rect.bottom() > area.bottom() - r);
+                        let (clip, radius) = if corner { (area, r) } else { (rect, px(0.)) };
+                        let _ =
+                            window.paint_image(clip, rect, radius.into(), image.clone(), 0, false);
+                    }
+                });
                 if self.debug {
                     window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
                         for (i, rect) in rects.into_iter().enumerate() {
@@ -233,11 +282,13 @@ impl RenderOnce for AmbientBackground {
                                 &[run],
                                 None,
                             );
+                            let anchor = blob.label_origin(rect, seconds);
                             let origin = point(
-                                rect.left()
+                                anchor
+                                    .x
                                     .min(area.right() - text.width - px(8.))
                                     .max(area.left()),
-                                rect.bottom().min(area.bottom() - px(18. * i as f32)) - px(16.),
+                                anchor.y.min(area.bottom() - px(18. * i as f32)) - px(16.),
                             );
                             let tag = Bounds::new(origin, size(text.width + px(8.), px(16.)));
                             window.paint_quad(fill(tag, rgb(0xdc2626)).corner_radii(px(3.)));
@@ -301,6 +352,17 @@ mod tests {
             );
             assert_eq!(clock.last.is_some(), play);
         }
+    }
+
+    #[test]
+    fn speed_changes_keep_the_existing_phase() {
+        let mut clock = Clock::default();
+        let now = Instant::now();
+        clock.advance(now, true);
+        clock.rate = 4.;
+        assert_eq!(clock.advance(now + Duration::from_secs(1), true), 4.);
+        clock.rate = 1.;
+        assert_eq!(clock.advance(now + Duration::from_secs(2), true), 5.);
     }
 
     #[test]

@@ -583,6 +583,7 @@ impl RenderOnce for Collapsible {
 /// Stable keys identify rows independently of their labels. Use distinct keys
 /// across the sidebar, including items nested in other panels.
 #[derive(Default)]
+#[non_exhaustive]
 pub struct SidebarItem {
     pub key: SharedString,
     pub label: SharedString,
@@ -611,6 +612,30 @@ impl SidebarItem {
         self.active = value;
         self
     }
+    pub fn badge(mut self, value: impl IntoElement) -> Self {
+        self.badge = Some(value.into_any_element());
+        self
+    }
+    pub fn actions(mut self, value: impl IntoElement) -> Self {
+        self.actions = Some(value.into_any_element());
+        self
+    }
+    pub fn muted(mut self, value: bool) -> Self {
+        self.muted = value;
+        self
+    }
+    pub fn default_open(mut self, value: bool) -> Self {
+        self.default_open = value;
+        self
+    }
+    pub fn children(mut self, value: Vec<SidebarItem>) -> Self {
+        self.children = value;
+        self
+    }
+    pub fn submenu(mut self, value: Vec<SidebarSection>) -> Self {
+        self.submenu = value;
+        self
+    }
     fn contains_active(&self) -> bool {
         self.active
             || self.children.iter().any(|c| c.active)
@@ -629,7 +654,9 @@ impl SidebarItem {
     }
 }
 #[derive(Default)]
+#[non_exhaustive]
 pub struct SidebarSection {
+    pub id: SharedString,
     pub label: Option<SharedString>,
     pub collapsible: bool,
     pub default_closed: bool,
@@ -637,8 +664,27 @@ pub struct SidebarSection {
     pub items: Vec<SidebarItem>,
 }
 impl SidebarSection {
-    pub fn new(items: Vec<SidebarItem>) -> Self {
+    pub fn label(mut self, value: impl Into<SharedString>) -> Self {
+        self.label = Some(value.into());
+        self
+    }
+    pub fn collapsible(mut self, value: bool) -> Self {
+        self.collapsible = value;
+        self
+    }
+    pub fn default_closed(mut self, value: bool) -> Self {
+        self.default_closed = value;
+        self
+    }
+    pub fn separator(mut self, value: bool) -> Self {
+        self.separator = value;
+        self
+    }
+
+    /// Keep the ID stable across reordering and translation. IDs are local to a panel.
+    pub fn new(id: impl Into<SharedString>, items: Vec<SidebarItem>) -> Self {
         Self {
+            id: id.into(),
             items,
             ..Self::default()
         }
@@ -648,13 +694,65 @@ impl SidebarSection {
 /// Leave this inside the sidebar or supply it via `Sidebar::state` to control
 /// the rail, panel path and disclosures together.
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SidebarState {
     pub collapsed: bool,
     pub path: Vec<SharedString>,
     pub expanded: HashMap<SharedString, bool>,
-    pub sections: HashMap<SharedString, bool>,
+    /// Visibility keyed by (panel path, section ID). An empty path means the root.
+    pub sections: HashMap<(Vec<SharedString>, SharedString), bool>,
 }
 impl SidebarState {
+    pub fn collapsed(mut self, value: bool) -> Self {
+        self.collapsed = value;
+        self
+    }
+    pub fn path(mut self, value: Vec<SharedString>) -> Self {
+        self.path = value;
+        self
+    }
+    pub fn expanded(mut self, id: impl Into<SharedString>, open: bool) -> Self {
+        self.expanded.insert(id.into(), open);
+        self
+    }
+    /// Configure a disclosure in the current panel path.
+    pub fn section(mut self, id: impl Into<SharedString>, open: bool) -> Self {
+        self.sections.insert((self.path.clone(), id.into()), open);
+        self
+    }
+    pub fn section_open(&self, section: &SidebarSection) -> bool {
+        self.sections
+            .get(&(self.path.clone(), section.id.clone()))
+            .copied()
+            .unwrap_or(!section.default_closed)
+    }
+    fn retain_live(
+        &mut self,
+        tree: &[SidebarSection],
+        path: &mut Vec<SharedString>,
+        old: &mut Self,
+    ) {
+        for section in tree {
+            if section.collapsible {
+                let key = (path.clone(), section.id.clone());
+                if let Some(open) = old.sections.remove(&key) {
+                    self.sections.insert(key, open);
+                }
+            }
+            for item in &section.items {
+                if !item.children.is_empty()
+                    && let Some(open) = old.expanded.remove(&item.key)
+                {
+                    self.expanded.insert(item.key.clone(), open);
+                }
+                if !item.submenu.is_empty() {
+                    path.push(item.key.clone());
+                    self.retain_live(&item.submenu, path, old);
+                    path.pop();
+                }
+            }
+        }
+    }
     fn select(&mut self, key: &SharedString, inline: bool, panel: bool) {
         if inline || panel {
             self.collapsed = false;
@@ -668,6 +766,14 @@ impl SidebarState {
     }
     // Resolve the path against live items. Stop at the closest surviving panel.
     fn resolve(&mut self, mut sections: &[SidebarSection]) {
+        if !self.sections.is_empty() || !self.expanded.is_empty() {
+            let mut old = Self {
+                sections: std::mem::take(&mut self.sections),
+                expanded: std::mem::take(&mut self.expanded),
+                ..Default::default()
+            };
+            self.retain_live(sections, &mut vec![], &mut old);
+        }
         for (depth, key) in self.path.iter().enumerate() {
             let Some(item) = sections
                 .iter()
@@ -921,11 +1027,15 @@ struct RowMotion {
     frame: Option<Instant>,
 }
 
+fn lens_fill(t: Theme, selected: f32) -> Hsla {
+    t.sidebar
+        .blend(t.sidebar_foreground.opacity(0.09 * selected))
+}
 struct Panel {
     exiting: bool,
     hovered: HoveredRow,
     t: Theme,
-    state: SidebarState,
+    state: Rc<SidebarState>,
     change: StateChange,
     navigate: Option<Navigate>,
 }
@@ -980,7 +1090,7 @@ impl Panel {
             );
         if let Some(title) = title {
             let back = change.clone();
-            let mut next = state.clone();
+            let mut next = (**state).clone();
             next.path.pop();
             body = body
                 .child(
@@ -1005,7 +1115,7 @@ impl Panel {
         }
         for (i, section) in sections.into_iter().enumerate() {
             let mut group = div()
-                .id(("section", i))
+                .id((ElementId::from("section"), section.id.clone()))
                 .flex()
                 .flex_col()
                 .flex_none()
@@ -1013,16 +1123,12 @@ impl Panel {
                 .when(i > 0 && section.separator, |d| {
                     d.pt(px(10.)).border_t_1().border_color(t.sidebar_border)
                 });
-            let fold = window.use_keyed_state(("fold", i), cx, |_, _| Fold::default());
-            let visible = !section.collapsible
-                || rail
-                || section.label.as_ref().is_none_or(|label| {
-                    state
-                        .sections
-                        .get(label)
-                        .copied()
-                        .unwrap_or(!section.default_closed)
-                });
+            let fold = window.use_keyed_state(
+                (ElementId::from("fold"), section.id.clone()),
+                cx,
+                |_, _| Fold::default(),
+            );
+            let visible = !section.collapsible || rail || state.section_open(&section);
             let (amount, angle) = fold.update(cx, |f, cx| f.update(visible, window, cx));
             if let Some(label) = section.label.filter(|_| !rail) {
                 let header = div()
@@ -1036,8 +1142,8 @@ impl Panel {
                     .child(label.clone());
                 if section.collapsible {
                     let set = change.clone();
-                    let mut next = state.clone();
-                    next.sections.insert(label.clone(), !visible);
+                    let current = state.clone();
+                    let id = section.id;
                     group = group.child(
                         header
                             .id("heading")
@@ -1048,7 +1154,9 @@ impl Panel {
                             .aria_expanded(visible)
                             .focus_visible(move |s| s.bg(t.sidebar_accent))
                             .child(chevron(angle, t.muted_foreground))
-                            .on_click(move |_, w, cx| set(next.clone(), w, cx)),
+                            .on_click(move |_, w, cx| {
+                                set((*current).clone().section(id.clone(), !visible), w, cx)
+                            }),
                     );
                 } else {
                     group = group.child(header);
@@ -1158,8 +1266,7 @@ impl Panel {
         let paint = motion.clone();
         let clicked = motion.clone();
         let pill = self.hovered.clone();
-        let mut next = self.state.clone();
-        next.select(&item.key, inline, panel);
+        let current = self.state.clone();
         let change = self.change.clone();
         let navigate = self.navigate.clone();
         let key = item.key.clone();
@@ -1182,7 +1289,10 @@ impl Panel {
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
-                        paint.read(cx).lens.paint_button(bounds, t.sidebar, window);
+                        paint
+                            .read(cx)
+                            .lens
+                            .paint_button(bounds, lens_fill(t, selected), window);
                     },
                 )
                 .absolute()
@@ -1254,7 +1364,9 @@ impl Panel {
                     select(&key, w, cx);
                 }
                 if inline || panel {
-                    change(next.clone(), w, cx);
+                    let mut next = (*current).clone();
+                    next.select(&key, inline, panel);
+                    change(next, w, cx);
                 }
             });
         let over = motion.clone();
@@ -1292,8 +1404,8 @@ impl Panel {
             })
             .when(inline && !rail, |d| {
                 let change = self.change.clone();
-                let mut next = self.state.clone();
-                next.expanded.insert(item.key.clone(), !open);
+                let current = self.state.clone();
+                let key = item.key.clone();
                 d.child(
                     div()
                         .id("toggle")
@@ -1309,7 +1421,9 @@ impl Panel {
                         .rounded_full()
                         .focus_visible(move |s| s.shadow(vec![t.focus_ring(false)]))
                         .child(chevron(angle, t.muted_foreground))
-                        .on_click(move |_, w, cx| change(next.clone(), w, cx)),
+                        .on_click(move |_, w, cx| {
+                            change((*current).clone().expanded(key.clone(), !open), w, cx)
+                        }),
                 )
             });
         // Materialize before passing children to GPUI, so they own all state.
@@ -1339,6 +1453,9 @@ impl RenderOnce for Sidebar {
         let mut state = self.state.unwrap_or_else(|| stored.read(cx).clone());
         let mut tree = self.sections;
         state.resolve(&tree);
+        if !controlled && stored.read(cx) != &state {
+            stored.update(cx, |s, _| s.clone_from(&state));
+        }
         let rail = state.collapsed;
         let change: StateChange = Rc::new(move |next, w, cx| {
             if !controlled {
@@ -1382,14 +1499,14 @@ impl RenderOnce for Sidebar {
                 continue;
             };
             let exiting = state.path != path;
-            let id = path.last().map_or(ElementId::from("root"), |key| {
-                (ElementId::from(key.clone()), "panel").into()
-            });
+            let id = path
+                .iter()
+                .fold(ElementId::from("root"), |id, key| (id, key.clone()).into());
             let body = window.with_element_namespace(self.id.clone(), |window| {
                 window.with_element_namespace(id.clone(), |window| {
                     let panel = Panel {
                         t,
-                        state: state.clone(),
+                        state: Rc::new(state.clone().path(path)),
                         change: change.clone(),
                         navigate: self.navigate.clone(),
                         exiting,
@@ -1521,10 +1638,16 @@ mod tests {
         state.select(&"account".into(), false, true);
         assert!(!state.collapsed);
         state.select(&"removed".into(), false, true);
-        let mut items = vec![SidebarSection::new(vec![SidebarItem {
-            submenu: vec![SidebarSection::new(vec![SidebarItem::new("new", "New")])],
-            ..SidebarItem::new("account", "Account")
-        }])];
+        let mut items = vec![SidebarSection::new(
+            "main",
+            vec![SidebarItem {
+                submenu: vec![SidebarSection::new(
+                    "main",
+                    vec![SidebarItem::new("new", "New")],
+                )],
+                ..SidebarItem::new("account", "Account")
+            }],
+        )];
         state.resolve(&items);
         let (title, sections) = take_panel(&mut items, &state.path).unwrap();
         assert_eq!(title.unwrap(), "Account");
@@ -1555,5 +1678,34 @@ mod tests {
         assert!(p > 0. && p < 1.);
         assert_eq!(s.progress(false, later, false), p);
         assert_eq!(s.progress(false, later, true), 0.);
+    }
+
+    #[test]
+    fn sidebar_sections_are_panel_local() {
+        let recent = SidebarSection::new("recent", vec![])
+            .label("Recent")
+            .collapsible(true);
+        let mut state = SidebarState::default();
+        state = state.section("recent", false);
+        assert!(!state.section_open(&recent));
+        state.path.push("other".into());
+        assert!(state.section_open(&recent));
+    }
+    #[test]
+    fn sidebar_prunes_departed_keys() {
+        let mut state = SidebarState::default();
+        state = state.section("recent", false);
+        state.expanded.insert("old".into(), true);
+        state.resolve(&[]);
+        assert!(state.sections.is_empty() && state.expanded.is_empty());
+    }
+    #[test]
+    fn sidebar_lens_keeps_selection() {
+        for t in [Theme::light(), Theme::dark()] {
+            assert_eq!(
+                lens_fill(t, 1.),
+                t.sidebar.blend(t.sidebar_foreground.opacity(0.09))
+            );
+        }
     }
 }

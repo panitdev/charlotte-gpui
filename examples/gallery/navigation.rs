@@ -26,25 +26,28 @@ impl Render for Navigation {
         let sidebar = Sidebar::new(
             "settings-nav",
             vec![
-                SidebarSection::new(vec![
-                    SidebarItem {
-                        children: vec![item("Notifications"), item("Appearance")],
-                        default_open: true,
-                        ..item("Account").icon("◎")
-                    },
-                    SidebarItem {
-                        submenu: vec![SidebarSection::new(vec![
-                            item("Sign-in methods").icon("⌘"),
-                            item("Sessions").icon("◷"),
-                        ])],
-                        ..SidebarItem::new("Security", "Security").icon("◇")
-                    },
-                ]),
-                SidebarSection {
-                    label: Some("Workspace".into()),
-                    collapsible: true,
-                    ..SidebarSection::new(vec![item("Billing").icon("▤"), item("Advanced")])
-                },
+                SidebarSection::new(
+                    "account",
+                    vec![
+                        item("Account")
+                            .icon("◎")
+                            .children(vec![item("Notifications"), item("Appearance")])
+                            .default_open(true),
+                        item("Security").icon("◇").submenu(vec![SidebarSection::new(
+                            "security",
+                            vec![
+                                item("Sign-in methods").icon("⌘"),
+                                item("Sessions").icon("◷"),
+                            ],
+                        )]),
+                    ],
+                ),
+                SidebarSection::new(
+                    "workspace",
+                    vec![item("Billing").icon("▤"), item("Advanced")],
+                )
+                .label("Workspace")
+                .collapsible(true),
             ],
         )
         .theme(t)

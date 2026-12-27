@@ -1,6 +1,6 @@
 //! Streaming is presentation only. The app owns the source strings, queue and
 //! cancellation. Rebuild with the same IDs as chunks arrive.
-use crate::{Button, ButtonSize, ButtonVariant, TextState, Textarea, Theme, motion};
+use crate::{Button, ButtonSize, ButtonVariant, TextState, Theme, motion};
 use gpui::{
     AnyElement, App, ElementId, Entity, HighlightStyle, ScrollHandle, SharedString, StyledText,
     Window, div, point, prelude::*, px, relative, rgb,
@@ -1119,53 +1119,141 @@ struct Follow {
     jump: bool,
     initialized: bool,
     returning: Option<(Instant, f32)>,
-    composer: Option<ChatBounds>,
-    pending: Option<(SharedString, ChatBounds)>,
+    composer: Option<DraftBounds>,
+    pending: Option<(SharedString, DraftBounds)>,
     flight: Option<Flight>,
+}
+
+impl Follow {
+    fn interrupt(&mut self, cx: &mut gpui::Context<Self>) {
+        self.returning = None;
+        self.flight = None;
+        self.pending = None;
+        cx.notify();
+    }
 }
 
 type ChatBounds = gpui::Bounds<gpui::Pixels>;
 
+#[derive(Clone, Copy)]
+struct DraftBounds {
+    form: ChatBounds,
+    field: ChatBounds,
+}
+
 const LANDING: f32 = 350.;
+const EASE_OUT: [f32; 4] = [0., 0., 0.58, 1.];
+const EASE_BOTH: [f32; 4] = [0.42, 0., 0.58, 1.];
+
 fn lift(ms: f32) -> f32 {
     motion::cubic_bezier(ms / LANDING, [0.2, 0.78, 0.24, 1.])
+}
+
+fn mix(a: f32, b: f32, p: f32) -> f32 {
+    a + (b - a) * p
 }
 
 #[derive(Clone)]
 struct Flight {
     id: ElementId,
     start: Instant,
-    from: ChatBounds,
+    from: DraftBounds,
     destination: Rc<std::cell::Cell<Option<ChatBounds>>>,
 }
 
-fn prompt(text: SharedString, queued: bool) -> gpui::Div {
+fn prompt_fill(t: Theme) -> gpui::Hsla {
+    t.background
+        .blend(gpui::Hsla::from(rgb(0x4098ef)).opacity(0.32))
+}
+
+fn prompt(text: SharedString, t: Theme) -> gpui::Div {
     div()
         .rounded(px(24.))
         .px_4()
         .py_3()
-        .bg(gpui::Hsla::from(rgb(0x4098ef)).opacity(0.32))
-        .when(queued, |el| el.opacity(0.55))
+        .line_height(px(20.))
+        .bg(prompt_fill(t))
+        .max_w(relative(0.86))
         .child(text)
 }
 
 impl Flight {
-    // Keep the real bubble in layout while its copy travels above the scroll clip.
-    fn overlay(&self, viewport: ChatBounds, text: SharedString, queued: bool) -> Option<gpui::Div> {
-        let to = self.destination.get()?;
-        let run = f32::from(to.left() - self.from.left());
-        let rise = f32::from(self.from.top() - to.top());
+    fn age(&self) -> f32 {
+        self.start.elapsed().as_secs_f32() * 1000.
+    }
+
+    fn oversized(&self, viewport: ChatBounds) -> bool {
+        self.destination
+            .get()
+            .is_some_and(|to| to.size.height > viewport.size.height)
+    }
+
+    fn progress(&self, to: ChatBounds) -> (f32, f32) {
+        let run = f32::from(to.left() - self.from.form.left());
+        let rise = f32::from(self.from.form.top() - to.top());
         let bend = ((run / rise.max(1.) - 1.) / 3.).clamp(0., 1.);
-        let progress = lift(self.start.elapsed().as_secs_f32() * 1000.);
-        let x = self.from.left() - viewport.left() + px(run * progress);
-        let y = self.from.top() - viewport.top() - px(rise * progress.powf(1. + 2.5 * bend));
-        Some(
-            prompt(text, queued)
-                .absolute()
-                .left(x)
-                .top(y)
-                .w(to.size.width),
-        )
+        let across = lift(self.age());
+        (across, across.powf(1. + 2.5 * bend))
+    }
+
+    fn widths(&self, to: ChatBounds) -> (f32, f32) {
+        let width = f32::from(to.size.width);
+        let available = f32::from(self.from.field.right() - self.from.form.left())
+            .max(width)
+            .min(self.from.form.size.width.into());
+        (available.min(width + 12.), available)
+    }
+
+    fn placeholder(&self) -> f32 {
+        if let Some(to) = self.destination.get() {
+            let (start, available) = self.widths(to);
+            if start >= available {
+                return 1.;
+            }
+        }
+        phase(self.age(), 40., 80.)
+    }
+
+    // Only the clip and background resize. Rewrapping the message mid-flight
+    // would change line breaks and make its destination jump.
+    fn overlay(&self, viewport: ChatBounds, text: SharedString, t: Theme) -> gpui::Div {
+        let DraftBounds { form, field } = self.from;
+        let to = self.destination.get().unwrap_or(form);
+        let (across, up) = self.progress(to);
+        let width = mix(self.widths(to).0, to.size.width.into(), across);
+        let height = mix(form.size.height.into(), to.size.height.into(), across);
+        let x = form.left() - viewport.left() + (to.left() - form.left()) * across;
+        let y = form.top() - viewport.top() + (to.top() - form.top()) * up;
+        let same_line = self.destination.get().is_none()
+            || to.size.height <= px(44.) && to.size.width <= field.size.width + px(32.);
+        let (dx, dy) = if same_line {
+            (
+                field.left() - form.left() - px(16.),
+                field.top() - form.top() + px(4. - 12.),
+            )
+        } else {
+            (px(0.), (form.size.height - to.size.height).min(px(0.)))
+        };
+        div()
+            .absolute()
+            .left(x)
+            .top(y)
+            .w(px(width))
+            .h(px(height))
+            .overflow_hidden()
+            .rounded(px(mix(14., 24., across)))
+            .bg(t.card.blend(prompt_fill(t).opacity(across)))
+            .child(
+                div()
+                    .absolute()
+                    .left(dx * (1. - across))
+                    .top(dy * (1. - across))
+                    .w(to.size.width)
+                    .px_4()
+                    .py_3()
+                    .line_height(px(20.))
+                    .child(text),
+            )
     }
 }
 
@@ -1175,10 +1263,11 @@ enum ChatBody {
     Reply(Option<SharedString>, bool),
 }
 
-// Only new rows after the previous tail enter. Rebuilding, replacing or
-// prepending history must never restart an entry or delay an existing answer.
+// A reply may arrive before several queued prompts. Their IDs already exist,
+// so only newly mounted turns after the first unanswered prompt enter.
 fn fresh_start(initialized: bool, old: &[(ElementId, bool)], next: &[(ElementId, bool)]) -> usize {
-    match old.last() {
+    let end = old.iter().rposition(|(_, turn)| *turn).map_or(0, |i| i + 1);
+    match old.get(end).or_else(|| old.last()) {
         Some((tail, _)) => next
             .iter()
             .position(|(id, _)| id == tail)
@@ -1192,14 +1281,384 @@ fn fresh_start(initialized: bool, old: &[(ElementId, bool)], next: &[(ElementId,
 struct ChatTurn {
     start: Option<Instant>,
     body: ChatBody,
+    gap: f32,
     theme: Theme,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Dimension {
+    from: f32,
+    target: f32,
+    start: f32,
+    duration: f32,
+    curve: [f32; 4],
+}
+
+impl Dimension {
+    fn at(self, ms: f32) -> f32 {
+        if ms >= self.start + self.duration {
+            self.target
+        } else {
+            mix(
+                self.from,
+                self.target,
+                motion::cubic_bezier((ms - self.start) / self.duration, self.curve),
+            )
+        }
+    }
+
+    fn measure(&mut self, ms: f32, target: f32, duration: f32, curve: [f32; 4]) -> bool {
+        if self.target == target {
+            return false;
+        }
+        let from = if self.target == 0. {
+            target
+        } else {
+            self.at(ms)
+        };
+        *self = Self {
+            from,
+            target,
+            start: ms,
+            duration,
+            curve,
+        };
+        true
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct ReplySize {
+    row: f32,
+    width: Dimension,
+    height: Dimension,
+    answered: Option<f32>,
+}
+
+#[derive(Default)]
 struct TurnMotion {
     start: Option<Instant>,
     height: f32,
     typing: Option<(f32, f32)>,
     pending_since: Option<Instant>,
+    size: Rc<std::cell::Cell<ReplySize>>,
+}
+
+fn fill_radius(ms: f32) -> f32 {
+    let p = ms / 320.;
+    if p <= 0.24 {
+        mix(4., 19., phase(p, 0., 0.24))
+    } else if p <= 0.50 {
+        mix(19., 46., phase(p, 0.24, 0.50))
+    } else if p <= 0.78 {
+        mix(46., 78., phase(p, 0.50, 0.78))
+    } else {
+        mix(78., 100., phase(p, 0.78, 1.))
+    }
+}
+
+// Intersect the sweeping circle with the shrinking pill, sampling the two
+// horizontal edges of their intersection on each scanline.
+fn typing_fill(bounds: ChatBounds, radius: f32, color: gpui::Hsla, window: &mut Window) {
+    let width = f32::from(bounds.size.width);
+    let half = f32::from(bounds.size.height) / 2.;
+    let points = (0..=48).filter_map(|i| {
+        let y = half * i as f32 / 24.;
+        let circle = (radius.powi(2) - (y - 22.).powi(2)).sqrt();
+        let inset = half - (half.powi(2) - (y - half).powi(2)).max(0.).sqrt();
+        let left = (22. - circle).max(inset);
+        let right = (22. + circle).min(width - inset);
+        (circle.is_finite() && right >= left).then_some((y, left, right))
+    });
+    let mut path = gpui::PathBuilder::fill();
+    for (i, (y, x, _)) in points.clone().enumerate() {
+        let p = bounds.origin + point(px(x), px(y));
+        if i == 0 {
+            path.move_to(p);
+        } else {
+            path.line_to(p);
+        }
+    }
+    for (y, _, x) in points.rev() {
+        path.line_to(bounds.origin + point(px(x), px(y)));
+    }
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+}
+
+fn dots(t: Theme, typing: f32, answer: Option<f32>) -> gpui::Div {
+    let spread = motion::cubic_bezier((typing - 95.) / 220., [0.35, 0., 0.25, 1.]);
+    let exit = answer.unwrap_or(0.);
+    let scale = 1. - 0.5 * motion::ease(exit / 140.);
+    let shrink = motion::cubic_bezier(typing / 160., EASE_OUT);
+    let color = gpui::Hsla::from(rgb(0xd97853)).blend(
+        t.muted_foreground
+            .opacity(motion::cubic_bezier(typing / 110., EASE_OUT)),
+    );
+    div()
+        .absolute()
+        .inset_0()
+        .opacity(1. - motion::ease(exit / 125.))
+        .children((0..3).map(|i| {
+            let elapsed = typing - 320. - i as f32 * 80.;
+            let cycle = (elapsed.max(0.) / 640.).fract();
+            let pulse = motion::cubic_bezier(
+                if cycle < 0.45 {
+                    cycle / 0.45
+                } else {
+                    (1. - cycle) / 0.55
+                },
+                EASE_BOTH,
+            );
+            let alpha = if elapsed >= 0. {
+                0.45 + 0.55 * pulse
+            } else if i == 0 {
+                1.
+            } else {
+                motion::ease((typing - 100.) / 85.)
+            };
+            let diameter = scale * if i == 0 { mix(9., 6., shrink) } else { 6. };
+            let x = mix(22., 19. + i as f32 * 12., spread);
+            div()
+                .absolute()
+                .size(px(diameter))
+                .rounded_full()
+                .bg(color)
+                .left(px(mix(31., x, scale) - diameter / 2.))
+                .top(px(22. - diameter / 2. - 3. * pulse))
+                .opacity(alpha)
+        }))
+}
+
+struct ReplyFrame {
+    t: Theme,
+    ms: f32,
+    fresh: bool,
+    animate: bool,
+    typing: Option<f32>,
+    size: Rc<std::cell::Cell<ReplySize>>,
+}
+
+impl ReplyFrame {
+    fn render(self, shown: SharedString, highlights: WordHighlights) -> gpui::Div {
+        let Self {
+            t,
+            ms,
+            fresh,
+            animate,
+            typing,
+            size,
+        } = self;
+        let mut layout = size.get();
+        let thinking = typing.is_none() && shown.is_empty();
+        let answer = if !shown.is_empty() && fresh {
+            Some(ms - *layout.answered.get_or_insert(ms))
+        } else {
+            None
+        };
+        size.set(layout);
+        let typing = typing.unwrap_or_default();
+        let responding = !thinking && shown.is_empty();
+        let measuring = fresh && layout.row > 0.;
+        let width = layout.width.at(ms);
+        let height = layout.height.at(ms);
+        let fill = t.background.blend(t.foreground.opacity(0.06));
+        let mut shell = div()
+            .relative()
+            .overflow_hidden()
+            .rounded(px(24.))
+            .when(measuring, |el| el.w(px(width)).h(px(height)));
+        let mut content = div().max_w(relative(0.86)).px_4().py_3().min_w_0();
+        if thinking {
+            let seed = if animate {
+                motion::cubic_bezier((ms - 65.) / 280., EASE_OUT)
+            } else {
+                1.
+            };
+            let pulse = if animate {
+                motion::cubic_bezier((((ms - 550.).max(0.) / 800.) % 2. - 1.).abs(), EASE_BOTH)
+            } else {
+                1.
+            };
+            let outline = if animate && fresh {
+                motion::cubic_bezier((ms - 150.) / 360., [0.32, 0., 0.18, 1.])
+            } else {
+                1.
+            };
+            let line = div()
+                .absolute()
+                .inset(px(21. * (1. - outline)))
+                .rounded_full()
+                .when(measuring, |el| el.right(px((width - 23.) * (1. - outline))))
+                .border_1()
+                .border_color(t.border)
+                .opacity((outline / 0.45).min(1.));
+            let radius = 4.5 * mix(0.12, 1., seed);
+            shell = shell.child(line).child(
+                div()
+                    .absolute()
+                    .size(px(2. * radius))
+                    .rounded_full()
+                    .left(px(22. - radius))
+                    .top(px(22. - radius))
+                    .bg(rgb(0xd97853))
+                    .opacity(seed * (0.62 + 0.38 * pulse)),
+            );
+            let label = if animate {
+                motion::cubic_bezier((ms - 310.) / 220., EASE_OUT)
+            } else {
+                1.
+            };
+            let uncover = if animate {
+                motion::cubic_bezier((ms - 310.) / 210., EASE_OUT)
+            } else {
+                1.
+            };
+            // Keep the unmasked label in layout while its visible copy is revealed.
+            content = content.child(
+                div()
+                    .h(px(20.))
+                    .pl(px(20.))
+                    .line_height(px(20.))
+                    .whitespace_nowrap()
+                    .opacity(0.)
+                    .child("Thinking"),
+            );
+            shell = shell.child(
+                div()
+                    .absolute()
+                    .top(px(12. + 4. * (1. - label)))
+                    .left(px(36.))
+                    .line_height(px(20.))
+                    .text_color(t.muted_foreground)
+                    .opacity(label)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .when(measuring, |el| {
+                        el.w(px((width - 52.).max(0.) * mix(0.35, 1., uncover)))
+                    })
+                    .child("Thinking"),
+            );
+        } else {
+            if responding && typing < 320. {
+                shell = shell
+                    .child(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, window, _| {
+                                typing_fill(bounds, fill_radius(typing), fill, window);
+                            },
+                        )
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(px(24.))
+                            .border_1()
+                            .border_color(t.border)
+                            .opacity(1. - motion::cubic_bezier(typing / 300., EASE_OUT)),
+                    );
+            } else {
+                shell = shell.bg(fill);
+            }
+            if responding || answer.is_some_and(|a| a < 140.) {
+                shell = shell.child(dots(t, typing, answer));
+            }
+            if responding {
+                content = content.child(
+                    div()
+                        .id("responding")
+                        .aria_label("Responding")
+                        .w(px(30.))
+                        .h(px(20.)),
+                );
+                if typing < 125. {
+                    shell = shell.child(
+                        div()
+                            .absolute()
+                            .top(px(12.))
+                            .left(px(36.))
+                            .whitespace_nowrap()
+                            .line_height(px(20.))
+                            .text_color(t.muted_foreground)
+                            .opacity(1. - motion::cubic_bezier(typing / 125., EASE_OUT))
+                            .child("Thinking"),
+                    );
+                }
+            } else {
+                let fade = answer.map_or(1., |age| {
+                    motion::cubic_bezier((age - 145.) / 190., EASE_OUT)
+                });
+                content = content.child(
+                    div()
+                        .relative()
+                        .top(px(4. * (1. - fade)))
+                        .opacity(fade)
+                        .child(StyledText::new(shown).with_highlights(highlights)),
+                );
+            }
+        }
+        if !fresh {
+            return div().flex().child(
+                shell
+                    .max_w(relative(0.86))
+                    .child(content.max_w(relative(1.))),
+            );
+        }
+        let inner = size.clone();
+        // Measure a fixed-width copy of the full row inside the moving clip.
+        let body = div()
+            .flex()
+            .when(measuring, |el| el.w(px(layout.row)))
+            .child(content)
+            .on_children_prepainted(move |bounds, window, _| {
+                let measured = bounds[0].size;
+                let mut layout = inner.get();
+                let next_width = layout.width.measure(
+                    ms,
+                    measured.width.into(),
+                    if responding { 340. } else { 280. },
+                    if responding {
+                        [0.42, 0., 0.2, 1.]
+                    } else {
+                        [0.25, 0.6, 0.25, 1.]
+                    },
+                );
+                let next_height = layout.height.measure(
+                    ms,
+                    measured.height.into(),
+                    if responding { 200. } else { 240. },
+                    EASE_OUT,
+                );
+                if next_width
+                    || next_height
+                    || width != layout.width.target
+                    || height != layout.height.target
+                    || answer.is_some_and(|age| age < 335.)
+                {
+                    window.request_animation_frame();
+                }
+                inner.set(layout);
+            });
+        div()
+            .w_full()
+            .on_children_prepainted(move |bounds, window, _| {
+                let mut layout = size.get();
+                let row = f32::from(bounds[0].size.width);
+                if layout.row != row {
+                    layout.row = row;
+                    size.set(layout);
+                    window.request_animation_frame();
+                }
+            })
+            .child(div().w_full().child(shell.child(body)))
+    }
 }
 
 impl TurnMotion {
@@ -1213,107 +1672,52 @@ impl TurnMotion {
         window: &mut Window,
     ) -> AnyElement {
         let fresh = self.start.is_some();
-
-        let typing = text
+        let delay = text
             .as_ref()
             .filter(|_| fresh)
             .and_then(|text| self.typing_elapsed(ms, text));
-        let pending = text.is_none() || typing.is_some();
-        if pending && !reduced {
+        let waiting = text.is_none() || delay.is_some();
+        if waiting && !reduced {
             window.request_animation_frame();
         }
-
-        let mut bubble = div().max_w(relative(0.86)).rounded(px(24.)).px_4().py_3();
-        if pending {
-            let indicator = if let Some(time) = typing.filter(|time| *time >= 0.) {
-                bubble = bubble.bg(t.muted);
-                let spread = motion::ease((time - 95.) / 220.);
-                div()
-                    .id("responding")
-                    .aria_label("Responding")
-                    .relative()
-                    .w(px(30.))
-                    .h(px(21.))
-                    .children((0..3).map(|i| {
-                        let cycle = (time - 320. - i as f32 * 80.).max(0.) / 640.;
-                        let pulse = (cycle * std::f32::consts::PI).sin().powi(2);
-                        div()
-                            .absolute()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(t.muted_foreground)
-                            .left(px(3. + spread * (i as f32 * 12. - 3.)))
-                            .top(px(7.5 - pulse * 3.))
-                            .opacity(0.45 + pulse * 0.55)
-                    }))
-                    .into_any_element()
-            } else {
-                let seed = if fresh {
-                    motion::ease((ms - 65.) / 280.)
-                } else {
-                    1.
-                };
-                let label = if fresh {
-                    motion::ease((ms - 310.) / 220.)
-                } else {
-                    1.
-                };
-                let age = if reduced {
-                    0.
-                } else if fresh {
-                    (ms - 550.).max(0.)
-                } else {
-                    self.pending_since
-                        .get_or_insert_with(Instant::now)
-                        .elapsed()
-                        .as_secs_f32()
-                        * 1000.
-                };
-                let pulse = (age * std::f32::consts::PI / 800.).cos();
-                bubble = bubble.border_1().border_color(t.border);
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_color(t.muted_foreground)
-                    .child(
-                        div().w(px(10.)).flex().justify_center().child(
-                            div()
-                                .size(px(9. * seed))
-                                .rounded_full()
-                                .bg(rgb(0xd97853))
-                                .opacity(seed * (0.81 + pulse * 0.19)),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .top(px(4. * (1. - label)))
-                            .opacity(label)
-                            .child("Thinking"),
-                    )
-                    .into_any_element()
-            };
-            bubble = bubble.child(indicator);
+        let ms = if fresh {
+            ms
         } else {
-            bubble = bubble.bg(t.muted);
-        }
-        let answer = StreamText::new(
+            self.pending_since
+                .get_or_insert_with(Instant::now)
+                .elapsed()
+                .as_secs_f32()
+                * 1000.
+        };
+        let frame = ReplyFrame {
+            t,
+            ms,
+            fresh,
+            animate: !reduced,
+            size: self.size.clone(),
+            typing: self
+                .typing
+                .map(|(at, _)| ms - at)
+                .filter(|time| *time >= 0. && fresh),
+        };
+        StreamText::new(
             "answer",
-            if pending {
+            if waiting {
                 SharedString::default()
             } else {
                 text.unwrap_or_default()
             },
         )
         .streaming(streaming)
+        .instant(!fresh)
         .options(StreamOptions {
             max_lag: 430,
             finish_lag: 340,
             fade: 320,
             ..Default::default()
-        });
-        div().flex().child(bubble.child(answer)).into_any_element()
+        })
+        .render_with_fades(move |s, ranges| frame.render(s, ranges))
+        .into_any_element()
     }
 
     // Sample the first chunk only. Streaming updates must not push back the deadline.
@@ -1332,9 +1736,7 @@ impl RenderOnce for ChatTurn {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state("entry", cx, |_, _| TurnMotion {
             start: self.start,
-            height: 0.,
-            typing: None,
-            pending_since: None,
+            ..Default::default()
         });
         let reduced = cx.reduce_motion();
         let (progress, height, body) = state.update(cx, |s, _| {
@@ -1356,7 +1758,7 @@ impl RenderOnce for ChatTurn {
             (progress, s.height, body)
         });
         let row = div().flex().flex_col().w_full();
-        let content = div().flex_none().w_full().py_2().child(body);
+        let content = div().flex_none().w_full().pt(px(self.gap)).child(body);
         if progress < 1. {
             window.request_animation_frame();
             row.h(px(height * progress))
@@ -1469,8 +1871,9 @@ impl AgentChat {
         if let Some(c) = &mut self.composer {
             c.stop = Some(
                 Button::new("stop")
-                    .label("Stop")
-                    .size(ButtonSize::Sm)
+                    .label("□")
+                    .aria_label("Stop")
+                    .size(ButtonSize::IconSm)
                     .theme(self.theme)
                     .variant(ButtonVariant::Outline)
                     .on_click(move |_, w, cx| stop(w, cx)),
@@ -1487,7 +1890,7 @@ impl AgentChat {
 }
 
 impl RenderOnce for AgentChat {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| Follow::default());
         let reduced = cx.reduce_motion();
         let now = Instant::now();
@@ -1520,9 +1923,17 @@ impl RenderOnce for AgentChat {
                 s.pending = None;
             }
             s.flight = s.flight.take().filter(|flight| {
-                flight.start.elapsed().as_secs_f32() * 1000. < LANDING
+                flight.age() < if flight.oversized(scroll.bounds()) {150.} else {LANDING}
                     && self.rows.iter().any(|(id, _)| *id == flight.id)
             });
+            // Defer mounting the new turn, including its clocks, until landing.
+            // A queued prompt never delays the reply already in progress.
+            if let Some(flight) = &s.flight
+                && let Some(i) = self.rows.iter().position(|(id, _)| *id == flight.id)
+                && matches!(&self.children[i], ChatBody::Prompt(_, false)) {
+                self.rows.truncate(i+1);
+                self.children.truncate(i+1);
+            }
             if jump && !following(distance) && !reduced {
                 s.returning = Some((now, distance.min(f32::from(scroll.bounds().size.height)).min(1500.)));
             }
@@ -1561,47 +1972,65 @@ impl RenderOnce for AgentChat {
         });
         let t = self.theme;
         let mut overlay = None;
-        let mut start = now;
+        let mut previous = None;
         let rows =
             self.rows
                 .into_iter()
                 .zip(self.children)
                 .enumerate()
-                .map(|(i, ((id, _), body))| {
-                    let row = div().id(id.clone()).flex_none().w_full();
-                    if let ChatBody::Prompt(text, queued) = body {
-                        let mut message = div().flex().justify_end();
+                .map(|(i, ((id, turn), body))| {
+                    let mut row = div()
+                        .id(id.clone())
+                        .flex_none()
+                        .w_full()
+                        .max_w(px(736.))
+                        .when(i == 0, |el| el.mt(gpui::auto()));
+                    let gap = match (previous.replace(turn), turn) {
+                        (None, _) => 0.,
+                        (Some(true), false) => 24.,
+                        (Some(false), false) => 8.,
+                        (Some(true), true) => 6.,
+                        _ => 16.,
+                    };
+                    if let ChatBody::Prompt(text, _) = body {
+                        let mut message = div().flex().justify_end().pt(px(gap));
                         if let Some(flight) = flight.as_ref().filter(|f| f.id == id) {
                             window.request_animation_frame();
                             let dest = flight.destination.clone();
-                            let oversized = dest
-                                .get()
-                                .is_some_and(|b| b.size.height > scroll.bounds().size.height);
-                            let duration = if oversized { 150. } else { LANDING };
-                            start =
-                                flight.start + std::time::Duration::from_millis(duration as u64);
-                            if oversized {
-                                message = message
-                                    .opacity((flight.start.elapsed().as_secs_f32() / 0.15).min(1.));
+                            if flight.oversized(scroll.bounds()) {
+                                message = message.opacity((flight.age() / 150.).min(1.));
                             } else {
-                                overlay = flight.overlay(scroll.bounds(), text.clone(), queued);
-                                message = message.opacity(0.);
+                                overlay = Some(flight.overlay(scroll.bounds(), text.clone(), t));
+                                // Let the growing prompt row lift the previous transcript.
+                                // Its invisible full-size child remains bottom anchored.
+                                let reserved = dest.get().map_or(0., |to| {
+                                    let height = f32::from(to.size.height) + gap;
+                                    let collapse = f32::from(
+                                        scroll.bounds().bottom() - flight.from.form.top(),
+                                    )
+                                    .max(0.);
+                                    mix(collapse.min(height), height, flight.progress(to).1)
+                                });
+                                row = row.flex().flex_col().justify_end().h(px(reserved));
+                                message = message.flex_none().opacity(0.);
                             }
                             message = message.on_children_prepainted(move |bounds, _, _| {
                                 dest.set(Some(bounds[0]))
                             });
                         }
-                        row.py_2()
-                            .child(message.child(prompt(text, queued).max_w(relative(0.86))))
+                        row.child(message.child(prompt(text, t)))
                     } else {
                         row.child(ChatTurn {
-                            start: (i >= fresh && !reduced).then_some(start),
+                            start: (i >= fresh && !reduced).then_some(now),
                             body,
+                            gap,
                             theme: t,
                         })
                     }
                 });
         let interrupt = state.clone();
+        let pointer = state.clone();
+        let key = state.clone();
         let mut panel = div()
             .id(self.id)
             .h(px(self.height))
@@ -1617,20 +2046,33 @@ impl RenderOnce for AgentChat {
             .flex()
             .flex_col()
             .size_full()
-            .px_4()
-            .py_2()
+            .items_center()
+            .px(px(14.))
+            .pt_4()
+            .pb_3()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .on_scroll(move |_, _, cx| {
-                interrupt.update(cx, |s, _| {
-                    s.returning = None;
-                    s.flight = None;
-                    s.pending = None;
-                });
+            .on_scroll(move |_, _, cx| interrupt.update(cx, Follow::interrupt))
+            .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
+                pointer.update(cx, Follow::interrupt)
             })
+            .on_key_down(move |_, _, cx| key.update(cx, Follow::interrupt))
             .children(rows);
-        let mut viewport = div().relative().flex_1().min_h_0().child(log);
+        let mut viewport = div().relative().flex_1().min_h_0().child(log).child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(px(16.))
+                .bg(gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(t.card, 0.),
+                    gpui::linear_color_stop(t.card.opacity(0.), 1.),
+                )),
+        );
         let previous = scroll.bounds().size;
+        let viewport_bounds = scroll.bounds();
         if let Some((i, fraction, old_height)) = anchor {
             let jump = state.clone();
             viewport = viewport
@@ -1703,7 +2145,7 @@ impl RenderOnce for AgentChat {
         }) = self.composer
         {
             let disabled = sending || draft.read(cx).value(cx).trim().is_empty();
-            let editor = Textarea::new("draft", &draft).theme(t).resizable(false);
+            let editor_draft = draft.clone();
             let measure = state.clone();
             let submit = Rc::new(move |window: &mut Window, cx: &mut App| {
                 let text = draft.read(cx).value(cx);
@@ -1723,38 +2165,23 @@ impl RenderOnce for AgentChat {
                 });
                 send(text, window, cx);
             });
-            let enter = submit.clone();
+            let measure_bounds = move |form: ChatBounds, field: ChatBounds, cx: &mut App| {
+                measure.update(cx, |s, _| s.composer = Some(DraftBounds { form, field }));
+            };
+            let opacity = flight
+                .as_ref()
+                .filter(|f| !f.oversized(viewport_bounds))
+                .map_or(1., Flight::placeholder);
             panel = panel.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .p_3()
-                    .flex_none()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .on_children_prepainted(move |bounds, _, cx| {
-                                measure.update(cx, |s, _| s.composer = bounds.first().copied());
-                            })
-                            .capture_action(move |a: &gpui_component::input::Enter, window, cx| {
-                                if !a.shift {
-                                    cx.stop_propagation();
-                                    enter(window, cx);
-                                }
-                            })
-                            .child(editor),
-                    )
-                    .children(stop)
-                    .child(
-                        Button::new("send")
-                            .size(ButtonSize::Sm)
-                            .label("Send")
-                            .theme(t)
-                            .disabled(disabled)
-                            .on_click(move |_, w, cx| submit(w, cx)),
-                    ),
+                super::composer::ComposerView {
+                    draft: editor_draft,
+                    theme: t,
+                    stop,
+                    disabled,
+                    placeholder_opacity: opacity,
+                    submit,
+                }
+                .render(measure_bounds, window, cx),
             );
         }
         panel.children(overlay)
@@ -1821,6 +2248,14 @@ mod tests {
         assert_eq!(fresh_start(true, &old, &next), 2);
         assert_eq!(fresh_start(true, &next, &next), 4);
         assert_eq!(fresh_start(true, &next, &old), 1);
+        let queued = [(1.into(), true), (2.into(), false), (4.into(), false)];
+        let activated = [
+            (1.into(), true),
+            (2.into(), false),
+            (3.into(), true),
+            (4.into(), false),
+        ];
+        assert_eq!(fresh_start(true, &queued, &activated), 2);
         assert_eq!(lift(0.), 0.);
         assert_eq!(lift(LANDING), 1.);
     }
@@ -1829,13 +2264,51 @@ mod tests {
     fn chat_typing_waits_for_entry_but_chunks_never_extend_it() {
         let mut turn = TurnMotion {
             start: Some(Instant::now()),
-            height: 0.,
-            typing: None,
-            pending_since: None,
+            ..Default::default()
         };
         assert_eq!(turn.typing_elapsed(5., "🙂"), Some(-555.));
         assert_eq!(turn.typing_elapsed(560., "🙂 new chunk"), Some(0.));
         assert_eq!(turn.typing_elapsed(1466., "🙂 new chunk and more"), None);
+    }
+
+    #[test]
+    fn reply_growth_retargets_from_the_current_size_and_settles() {
+        let mut width = Dimension::default();
+        assert!(width.measure(0., 120., 280., EASE_OUT));
+        assert_eq!(width.at(0.), 120.);
+        assert!(width.measure(560., 62., 340., [0.42, 0., 0.2, 1.]));
+        let half = width.at(730.);
+        assert!((62.0..120.0).contains(&half));
+        assert!(width.measure(730., 150., 280., EASE_OUT));
+        assert_eq!(width.at(730.), half);
+        assert!(!width.measure(810., 150., 280., EASE_OUT));
+        assert_eq!(width.at(1010.), 150.);
+    }
+
+    #[test]
+    fn typing_fill_follows_seed_and_sweep_keyframes() {
+        for (ms, radius) in [(0., 4.), (76.8, 19.), (160., 46.), (249.6, 78.)] {
+            assert!((fill_radius(ms) - radius).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn flight_excludes_controls_and_allows_for_bubble_padding() {
+        let bounds = |w, h| ChatBounds::new(point(px(0.), px(0.)), gpui::size(px(w), px(h)));
+        let flight = Flight {
+            id: 1.into(),
+            start: Instant::now(),
+            destination: Default::default(),
+            from: DraftBounds {
+                form: bounds(770., 50.),
+                field: bounds(682., 32.),
+            },
+        };
+        assert_eq!(flight.widths(bounds(170., 44.)), (182., 682.));
+        assert_eq!(flight.widths(bounds(680., 44.)), (682., 682.));
+        flight.destination.set(Some(bounds(620., 361.)));
+        assert!(flight.oversized(bounds(894., 360.)));
+        assert!(!flight.oversized(bounds(894., 361.)));
     }
 
     #[test]

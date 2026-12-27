@@ -1,3 +1,4 @@
+mod composer;
 mod navigation;
 pub use navigation::*;
 mod flow;

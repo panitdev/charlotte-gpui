@@ -55,19 +55,19 @@ impl Stream {
         }
     }
 
-    fn enqueue(&mut self, text: SharedString, cx: &mut Context<Self>) {
+    fn enqueue(&mut self, text: SharedString, composed: bool, cx: &mut Context<Self>) {
         let idle = self.active == self.turns.len();
         self.turns.push(Turn {
             question: text,
             answer: None,
         });
         if idle {
-            self.start(cx);
+            self.start(composed && !cx.reduce_motion(), cx);
         }
         cx.notify();
     }
 
-    fn start(&mut self, cx: &mut Context<Self>) {
+    fn start(&mut self, landing: bool, cx: &mut Context<Self>) {
         let Some(turn) = self.turns.get(self.active) else {
             self.timer = None;
             return;
@@ -79,7 +79,7 @@ impl Stream {
         };
         self.timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(Duration::from_millis(950))
+                .timer(Duration::from_millis(if landing { 1350 } else { 1000 }))
                 .await;
             for end in answer
                 .char_indices()
@@ -104,7 +104,7 @@ impl Stream {
             }
             let _ = this.update(cx, |this, cx| {
                 this.active += 1;
-                this.start(cx);
+                this.start(false, cx);
                 cx.notify();
             });
         }));
@@ -114,7 +114,7 @@ impl Stream {
             self.timer = None;
             turn.answer.get_or_insert_with(|| "Stopped.".into());
             self.active += 1;
-            self.start(cx);
+            self.start(false, cx);
             cx.notify();
         }
     }
@@ -129,7 +129,7 @@ impl Render for Stream {
         let mut chat = AgentChat::new("conversation", t).height(420.).composer(
             &self.draft,
             move |text, _, cx| {
-                let _ = view.update(cx, |this, cx| this.enqueue(text, cx));
+                let _ = view.update(cx, |this, cx| this.enqueue(text, true, cx));
             },
         );
         if busy {
@@ -226,7 +226,9 @@ impl Render for Stream {
                         } else {
                             "Stream example"
                         })
-                        .on_click(cx.listener(|this, _, _, cx| this.enqueue(QUESTION.into(), cx))),
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.enqueue(QUESTION.into(), false, cx)),
+                        ),
                 ),
             )
             .child(card().p_5().child(run))

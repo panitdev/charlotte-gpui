@@ -216,6 +216,19 @@ struct ButtonState {
 }
 
 impl ButtonState {
+    // GPUI clears on_hover on the first mouse move with a button down.
+    // Keep the same surface beneath the lens until the pointer is released.
+    fn highlighted(&self) -> bool {
+        self.hovered || self.lens.is_pressed()
+    }
+
+    fn release_pointer(&mut self, inside: bool) {
+        if self.lens.is_pressed() {
+            self.lens.release(true, inside);
+            self.hovered = inside;
+        }
+    }
+
     fn measure(&mut self, width: f32) -> bool {
         if self.target.is_none() {
             self.width.set(width);
@@ -239,7 +252,9 @@ impl ButtonState {
             self.target = None;
             return false;
         }
-        moving |= self.lift.step(f32::from(self.hovered), dt, 600., 30., 1.);
+        moving |= self
+            .lift
+            .step(f32::from(self.highlighted()), dt, 600., 30., 1.);
         moving |= self.slide.step(loading, dt, 350., 18., 1.);
         if let Some(target) = self.target {
             moving |= self.width.step(target, dt, 350., 35., 1.);
@@ -290,7 +305,7 @@ impl RenderOnce for Button {
                 .previous_frame
                 .map_or(1. / 60., |t| now.duration_since(t).as_secs_f32().min(0.1));
             if !window.is_window_active() {
-                state.lens.release(true, false);
+                state.release_pointer(false);
             }
             if !animate {
                 state.target = None;
@@ -301,7 +316,7 @@ impl RenderOnce for Button {
                 window.request_animation_frame();
             }
             (
-                state.hovered,
+                state.highlighted(),
                 state.lift.value,
                 state.slide.value,
                 state.angle,
@@ -406,7 +421,7 @@ impl RenderOnce for Button {
                                 if event.dragging() {
                                     state.lens.drag(event.position, true);
                                 } else {
-                                    state.lens.release(true, false);
+                                    state.release_pointer(false);
                                 }
                                 cx.notify();
                             });
@@ -495,14 +510,14 @@ impl RenderOnce for Button {
             })
             .on_mouse_up(MouseButton::Left, move |_, _, cx| {
                 up.update(cx, |state, cx| {
-                    state.lens.release(true, true);
+                    state.release_pointer(true);
                     cx.notify();
                 })
             })
             .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
                 outside.update(cx, |state, cx| {
                     if state.lens.is_pressed() {
-                        state.lens.release(true, false);
+                        state.release_pointer(false);
                         cx.notify();
                     }
                 })
@@ -524,6 +539,29 @@ impl RenderOnce for Button {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_motion_keeps_ghost_fill_and_lift_until_release() {
+        let button = Button::new("ghost").variant(ButtonVariant::Ghost);
+        for theme in [Theme::light(), Theme::dark()] {
+            for inside in [true, false] {
+                let mut state = ButtonState {
+                    hovered: true,
+                    ..Default::default()
+                };
+                state.lift.set(1.);
+                state.lens.press(point(px(10.), px(10.)));
+                let initial = button.variant.colors(theme, state.highlighted());
+                state.lens.drag(point(px(11.), px(10.)), true);
+                state.hovered = false;
+                state.advance(&button, false, 1. / 60.);
+                assert_eq!(button.variant.colors(theme, state.highlighted()), initial);
+                assert_eq!(state.lift.value, 1.);
+                state.release_pointer(inside);
+                assert_eq!(state.highlighted(), inside);
+            }
+        }
+    }
 
     #[test]
     fn icon_sizes_are_square_and_follow_text_sizes() {

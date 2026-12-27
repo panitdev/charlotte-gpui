@@ -1,5 +1,6 @@
 //! Phase 0 experiment. Only the surface drawn by the control can be refracted.
 
+use crate::motion::Spring;
 use gpui::{
     Bounds, BoxShadow, ClickEvent, MouseButton, MouseMoveEvent, Pixels, Point, RenderImage, Role,
     Window, canvas, div, fill, point, prelude::*, px, rgb, size,
@@ -14,36 +15,6 @@ const BUTTON: (f32, f32) = (116., 40.);
 const TRAVEL: f32 = 17.;
 const GRID_SIZE: usize = 100;
 const BUTTON_ID: usize = GRID_SIZE;
-
-#[derive(Default, Clone, Copy)]
-struct Spring {
-    value: f32,
-    velocity: f32,
-}
-
-impl Spring {
-    fn step(&mut self, target: f32, dt: f32, stiffness: f32, damping: f32, mass: f32) -> bool {
-        // Bound integration steps even if the compositor misses a frame.
-        let steps = (dt * 240.).ceil().max(1.);
-        let h = dt / steps;
-        for _ in 0..steps as usize {
-            let force = stiffness * (target - self.value) - damping * self.velocity;
-            self.velocity += force * h / mass;
-            self.value += self.velocity * h;
-        }
-        if (self.value - target).abs() < 0.001 && self.velocity.abs() < 0.02 {
-            self.value = target;
-            self.velocity = 0.;
-            return false;
-        }
-        true
-    }
-
-    fn set(&mut self, value: f32) {
-        self.value = value;
-        self.velocity = 0.;
-    }
-}
 
 struct Press {
     start: Point<Pixels>,
@@ -136,7 +107,7 @@ impl Motion {
             self.stretch_y.set(0.);
             return moving;
         }
-        moving |= self.bloom.step(f32::from(active), dt, 420., 22., 0.7);
+        moving |= self.bloom.press(active, dt, reduced);
         moving |= self
             .stretch_x
             .step(sx * if button { 0.08 } else { 0.2 }, dt, 600., 30., 1.);

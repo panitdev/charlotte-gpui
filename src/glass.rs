@@ -1,4 +1,4 @@
-//! Phase 0 experiment. Only the surface drawn by the control can be refracted.
+//! Shared lens rendering and interactive samples. Only the surface drawn by the control can be refracted.
 
 use crate::motion::Spring;
 use gpui::{
@@ -23,7 +23,7 @@ struct Press {
 }
 
 #[derive(Default)]
-struct Motion {
+pub(crate) struct Motion {
     checked: bool,
     press: Option<Press>,
     x: Spring,
@@ -32,11 +32,38 @@ struct Motion {
     stretch_x: Spring,
     stretch_y: Spring,
     bloom: Spring,
-    flash: f32,
+    pub(crate) flash: f32,
 }
 
 impl Motion {
-    fn press(&mut self, start: Point<Pixels>) {
+    pub(crate) fn is_pressed(&self) -> bool {
+        self.press.is_some()
+    }
+
+    /// The host owns the fill, focus ring and text. Only paint the moving lens.
+    pub(crate) fn paint_button(
+        &self,
+        bounds: Bounds<Pixels>,
+        fill: gpui::Hsla,
+        window: &mut Window,
+    ) {
+        if self.bloom.value <= 0. {
+            return;
+        }
+        let dimensions = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        if dimensions.0 <= 0. || dimensions.1 <= 0. {
+            return;
+        }
+        let lens = Lens::sized(self, Some(dimensions));
+        let surface = Surface {
+            dimensions,
+            gray: 0,
+            stripes: false,
+        };
+        lens.paint_overlay(surface, bounds, Some(fill.to_rgb()), window);
+    }
+
+    pub(crate) fn press(&mut self, start: Point<Pixels>) {
         self.press = Some(Press {
             start,
             origin: self.x.value,
@@ -44,7 +71,7 @@ impl Motion {
         });
     }
 
-    fn drag(&mut self, position: Point<Pixels>, button: bool) {
+    pub(crate) fn drag(&mut self, position: Point<Pixels>, button: bool) {
         let Some(press) = &mut self.press else { return };
         let delta = position - press.start;
         let dx = f32::from(delta.x);
@@ -59,7 +86,7 @@ impl Motion {
         }
     }
 
-    fn release(&mut self, button: bool, inside: bool) -> bool {
+    pub(crate) fn release(&mut self, button: bool, inside: bool) -> bool {
         let Some(press) = self.press.take() else {
             return false;
         };
@@ -76,7 +103,7 @@ impl Motion {
         false
     }
 
-    fn advance(&mut self, dt: f32, button: bool, glass: bool, reduced: bool) -> bool {
+    pub(crate) fn advance(&mut self, dt: f32, button: bool, glass: bool, reduced: bool) -> bool {
         let target = if self.checked { TRAVEL } else { 0. };
         if reduced {
             if button || self.press.is_none() {
@@ -138,8 +165,12 @@ impl Surface {
 
 // Vector from the nearest point on a capsule's centre segment.
 fn normal(x: f32, y: f32, w: f32, h: f32) -> (f32, f32) {
-    let extent = (w - h) * 0.5;
-    (x - x.clamp(-extent, extent), y)
+    let extent = (w - h).abs() * 0.5;
+    if w >= h {
+        (x - x.clamp(-extent, extent), y)
+    } else {
+        (x, y - y.clamp(-extent, extent))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -152,12 +183,16 @@ struct Lens {
 
 impl Lens {
     fn new(state: &Motion, button: bool) -> Self {
+        Self::sized(state, button.then_some(BUTTON))
+    }
+
+    fn sized(state: &Motion, button: Option<(f32, f32)>) -> Self {
         let bloom = state.bloom.value.max(0.);
-        let (w, h, center) = if button {
+        let (w, h, center) = if let Some((width, height)) = button {
             (
-                BUTTON.0 + 10. * bloom,
-                BUTTON.1 + 10. * bloom,
-                (BUTTON.0 / 2., BUTTON.1 / 2.),
+                width + 10. * bloom,
+                height + 10. * bloom,
+                (width / 2., height / 2.),
             )
         } else {
             let scale = 1. + 0.45 * bloom;
@@ -173,9 +208,16 @@ impl Lens {
         }
     }
 
-    fn pixel(self, surface: Surface, x: f32, y: f32, scale: f32) -> Rgba<u8> {
+    fn pixel(
+        self,
+        surface: Surface,
+        tint: Option<gpui::Rgba>,
+        x: f32,
+        y: f32,
+        scale: f32,
+    ) -> Rgba<u8> {
         let (nx, ny) = normal(x, y, self.width, self.height);
-        let radius = self.height * 0.5;
+        let radius = self.height.min(self.width) * 0.5;
         let distance = nx.hypot(ny);
         let inset = radius - distance;
         let coverage = (inset * scale + 0.5).clamp(0., 1.);
@@ -186,16 +228,58 @@ impl Lens {
         // middle sharp and magnifies the track boundary near either cap.
         let curvature = (distance / radius).min(1.);
         let bend = 0.29 * curvature * curvature * self.mix;
-        let mut gray = surface.sample(self.center.0 + x - bend * nx, self.center.1 + y - bend * ny);
+        let sample_x = self.center.0 + x - bend * nx;
+        let sample_y = self.center.1 + y - bend * ny;
         // Highlights follow the stretched capsule, with a weaker lower rim.
         let light = ((-0.55 * nx - 0.84 * ny) / radius).clamp(-1., 1.);
         let rim = (1.4 - inset).clamp(0., 1.);
         let gleam = 0.04 + light.max(0.).powi(3) * 0.32 + rim * (0.57 + light * 0.25);
-        gray *= 1. - 0.16 * curvature.powi(3);
-        gray += (255. - gray) * gleam.min(1.);
-        let c = gray as u8;
-        // RenderImage uses straight BGRA. This test surface is monochrome.
-        Rgba([c, c, c, (255. * self.mix * coverage) as u8])
+        let shade = 1. - 0.16 * curvature.powi(3);
+        let glint = gleam.min(1.);
+        let alpha = 255. * self.mix * coverage;
+        if let Some(color) = tint {
+            // Refract the pill edge. Outside it only the reflection is opaque.
+            let (w, h) = surface.dimensions;
+            let (dx, dy) = normal(sample_x - w * 0.5, sample_y - h * 0.5, w, h);
+            let inside = ((w.min(h) * 0.5 - dx.hypot(dy)) * scale + 0.5).clamp(0., 1.);
+            let base = color.a * inside * (1. - glint);
+            let opacity = base + glint;
+            let channel = |c: f32| ((c * shade * base + glint) * 255. / opacity) as u8;
+            return Rgba([
+                channel(color.b),
+                channel(color.g),
+                channel(color.r),
+                (alpha * opacity) as u8,
+            ]);
+        }
+        let gray = surface.sample(sample_x, sample_y) * shade;
+        let c = (gray + (255. - gray) * glint) as u8;
+        Rgba([c, c, c, alpha as u8])
+    }
+
+    fn rasterize(self, surface: Surface, tint: Option<gpui::Rgba>, scale: f32) -> RgbaImage {
+        let w = (self.width * scale).ceil() as u32;
+        let h = (self.height * scale).ceil() as u32;
+        // Where both the lens and the solid button are flat, the horizontal
+        // normal is zero. The entire span has one color per scanline, including
+        // during a drag. Keep the striped Switch on the per-pixel path.
+        let (sw, sh) = surface.dimensions;
+        let flat = (self.width - self.height) * 0.5;
+        let left = (-flat).max(sh * 0.5 - self.center.0);
+        let right = flat.min(sw - sh * 0.5 - self.center.0);
+        let mut row = (u32::MAX, Rgba([0; 4]));
+        RgbaImage::from_fn(w, h, |i, j| {
+            let x = ((i as f32 + 0.5) / w as f32 - 0.5) * self.width;
+            let y = ((j as f32 + 0.5) / h as f32 - 0.5) * self.height;
+            if tint.is_some() && x >= left && x <= right {
+                if row.0 != j {
+                    row = (j, self.pixel(surface, tint, x, y, scale));
+                }
+                row.1
+            } else {
+                self.pixel(surface, tint, x, y, scale)
+            }
+        })
     }
 
     fn paint(self, surface: Surface, bounds: Bounds<Pixels>, window: &mut Window) {
@@ -211,6 +295,17 @@ impl Lens {
                 window.paint_quad(fill(stripe, gray(80)));
             }
         }
+        let tint = (surface.dimensions == BUTTON).then(|| gray(surface.gray));
+        self.paint_overlay(surface, bounds, tint, window);
+    }
+
+    fn paint_overlay(
+        self,
+        surface: Surface,
+        bounds: Bounds<Pixels>,
+        tint: Option<gpui::Rgba>,
+        window: &mut Window,
+    ) {
         let thumb = Bounds::new(
             bounds.origin
                 + point(
@@ -220,7 +315,7 @@ impl Lens {
             size(px(self.width), px(self.height)),
         );
         let corners = px(self.height / 2.);
-        let button = surface.dimensions == BUTTON;
+        let button = tint.is_some();
         if button && self.mix == 0. {
             return;
         }
@@ -233,14 +328,7 @@ impl Lens {
             ],
         );
         if self.mix > 0. {
-            let scale = window.scale_factor();
-            let w = (self.width * scale).ceil() as u32;
-            let h = (self.height * scale).ceil() as u32;
-            let image = RgbaImage::from_fn(w, h, |i, j| {
-                let x = ((i as f32 + 0.5) / w as f32 - 0.5) * self.width;
-                let y = ((j as f32 + 0.5) / h as f32 - 0.5) * self.height;
-                self.pixel(surface, x, y, scale)
-            });
+            let image = self.rasterize(surface, tint, window.scale_factor());
             let image = Arc::new(RenderImage::new([Frame::new(image)]));
             let result =
                 window.paint_image(thumb, thumb, Default::default(), image.clone(), 0, false);
@@ -578,6 +666,28 @@ mod tests {
     }
 
     #[test]
+    fn solid_button_scanlines_match_per_pixel_rendering() {
+        let surface = Surface {
+            dimensions: BUTTON,
+            gray: 0,
+            stripes: false,
+        };
+        let tint = Some(rgb(0xe7000b));
+        let lens = Lens {
+            center: (63., 17.),
+            width: 132.,
+            height: 50.,
+            mix: 0.9,
+        };
+        let image = lens.rasterize(surface, tint, 2.);
+        for (i, j, pixel) in image.enumerate_pixels() {
+            let x = ((i as f32 + 0.5) / image.width() as f32 - 0.5) * lens.width;
+            let y = ((j as f32 + 0.5) / image.height() as f32 - 0.5) * lens.height;
+            assert_eq!(*pixel, lens.pixel(surface, tint, x, y, 2.));
+        }
+    }
+
+    #[test]
     fn capsule_refracts_a_stripe_and_clips_its_corners() {
         let surface = Surface {
             dimensions: TRACK,
@@ -590,11 +700,11 @@ mod tests {
             height: 24.,
             mix: 1.,
         };
-        assert_eq!(lens.pixel(surface, 17., 10., 1.)[3], 0);
-        assert!(lens.pixel(surface, 0., 0., 1.)[0] > 220);
+        assert_eq!(lens.pixel(surface, None, 17., 10., 1.)[3], 0);
+        assert!(lens.pixel(surface, None, 0., 0., 1.)[0] > 220);
         // x=36.5 lies outside the final stripe [34,36). At this point
         // the right cap bends the sample left by about two pixels.
         assert_eq!(surface.sample(36.5, 10.), 229.);
-        assert!(lens.pixel(surface, 16.5, 0., 1.)[0] < 130);
+        assert!(lens.pixel(surface, None, 16.5, 0., 1.)[0] < 130);
     }
 }

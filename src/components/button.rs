@@ -1,0 +1,593 @@
+//! Pill buttons with a fixed hit area during lens movement. Submit and link
+//! actions belong to the app. Use a descriptive aria_label for icon buttons.
+
+use std::{f32::consts::TAU, time::Instant};
+
+use gpui::{
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, MouseButton,
+    MouseMoveEvent, PathBuilder, Role, SharedString, Window, canvas, div, point, prelude::*, px,
+    transparent_black, white,
+};
+
+use crate::{
+    glass::Motion,
+    motion::Spring,
+    theme::{self, Theme},
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonVariant {
+    #[default]
+    Default,
+    Destructive,
+    Outline,
+    Secondary,
+    Ghost,
+    Link,
+}
+
+impl ButtonVariant {
+    fn colors(self, t: Theme, hover: bool) -> (Hsla, Hsla) {
+        let tint = |color: Hsla, alpha| if hover { color.opacity(alpha) } else { color };
+        match self {
+            Self::Default => (tint(t.primary, 0.9), t.primary_foreground),
+            Self::Destructive => (tint(t.destructive, 0.9), white()),
+            Self::Outline => (t.card, t.foreground),
+            Self::Secondary => (tint(t.secondary, 0.85), t.secondary_foreground),
+            Self::Ghost => (
+                if hover { t.muted } else { transparent_black() },
+                t.foreground,
+            ),
+            Self::Link => (transparent_black(), t.primary),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonSize {
+    #[default]
+    Default,
+    Xs,
+    Sm,
+    Lg,
+    Icon,
+    IconXs,
+    IconSm,
+    IconLg,
+}
+
+impl ButtonSize {
+    fn height(self) -> f32 {
+        match self {
+            Self::Xs | Self::IconXs => 32.,
+            Self::Sm | Self::IconSm => 36.,
+            Self::Default | Self::Icon => 40.,
+            Self::Lg | Self::IconLg => 44.,
+        }
+    }
+
+    fn padding(self, icon: bool) -> f32 {
+        let (normal, with_icon) = match self {
+            Self::Xs => (12., 10.),
+            Self::Sm => (16., 14.),
+            Self::Default => (20., 16.),
+            Self::Lg => (24., 20.),
+            _ => (0., 0.),
+        };
+        if icon { with_icon } else { normal }
+    }
+
+    fn square(self) -> bool {
+        matches!(
+            self,
+            Self::Icon | Self::IconXs | Self::IconSm | Self::IconLg
+        )
+    }
+}
+
+type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A controlled button. Keep the ID stable across loading and label changes.
+/// Children are placed after the optional leading icon and label.
+#[derive(IntoElement)]
+pub struct Button {
+    id: ElementId,
+    theme: Theme,
+    variant: ButtonVariant,
+    size: ButtonSize,
+    label: Option<SharedString>,
+    aria_label: Option<SharedString>,
+    icon: Option<AnyElement>,
+    children: Vec<AnyElement>,
+    full_width: bool,
+    disabled: bool,
+    loading: bool,
+    loading_text: Option<SharedString>,
+    animate_width: bool,
+    reduced_motion: bool,
+    focus: Option<FocusHandle>,
+    on_click: Option<OnClick>,
+}
+
+impl ParentElement for Button {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl Button {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            theme: Theme::default(),
+            variant: ButtonVariant::Default,
+            size: ButtonSize::Default,
+            label: None,
+            aria_label: None,
+            icon: None,
+            children: Vec::new(),
+            full_width: false,
+            disabled: false,
+            loading: false,
+            loading_text: None,
+            animate_width: false,
+            reduced_motion: false,
+            focus: None,
+            on_click: None,
+        }
+    }
+
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = theme;
+        self
+    }
+    pub fn variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+    pub fn size(mut self, size: ButtonSize) -> Self {
+        self.size = size;
+        self
+    }
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+    pub fn aria_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
+    }
+    pub fn icon(mut self, icon: impl IntoElement) -> Self {
+        self.icon = Some(icon.into_any_element());
+        self
+    }
+    pub fn full_width(mut self, full_width: bool) -> Self {
+        self.full_width = full_width;
+        self
+    }
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+    pub fn loading_text(mut self, text: impl Into<SharedString>) -> Self {
+        self.loading_text = Some(text.into());
+        self
+    }
+    /// Spring between measured content widths. Full-width and square buttons keep their size.
+    pub fn animate_width(mut self, animate: bool) -> Self {
+        self.animate_width = animate;
+        self
+    }
+    pub fn reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+    pub fn on_click(
+        mut self,
+        callback: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Box::new(callback));
+        self
+    }
+
+    fn enabled(&self) -> bool {
+        !self.disabled && !self.loading
+    }
+}
+
+#[derive(Default)]
+struct ButtonState {
+    lens: Motion,
+    hovered: bool,
+    lift: Spring,
+    slide: Spring,
+    angle: f32,
+    width: Spring,
+    target: Option<f32>,
+    previous_frame: Option<Instant>,
+}
+
+impl ButtonState {
+    fn measure(&mut self, width: f32) -> bool {
+        if self.target.is_none() {
+            self.width.set(width);
+        }
+        self.target = Some(width);
+        self.width.value != width
+    }
+
+    fn advance(&mut self, button: &Button, reduced: bool, dt: f32) -> bool {
+        let glass = button.variant != ButtonVariant::Link;
+        if !button.enabled() {
+            self.lens.release(true, false);
+            self.hovered = false;
+        }
+        let mut moving = self.lens.advance(dt, true, glass, reduced);
+        let loading = f32::from(button.loading);
+        if reduced {
+            self.lift.set(0.);
+            self.slide.set(loading);
+            self.angle = 0.;
+            self.target = None;
+            return false;
+        }
+        moving |= self.lift.step(f32::from(self.hovered), dt, 600., 30., 1.);
+        moving |= self.slide.step(loading, dt, 350., 18., 1.);
+        if let Some(target) = self.target {
+            moving |= self.width.step(target, dt, 350., 35., 1.);
+        }
+        if button.loading {
+            self.angle = (self.angle + TAU * dt) % TAU;
+        }
+        moving || button.loading
+    }
+}
+
+fn spinner(angle: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let at = |a: f32| bounds.center() + point(px(6.5 * a.cos()), px(6.5 * a.sin()));
+            let mut path = PathBuilder::stroke(px(1.5));
+            path.move_to(at(angle));
+            path.arc_to(
+                point(px(6.5), px(6.5)),
+                px(0.),
+                true,
+                true,
+                at(angle + TAU * 0.78),
+            );
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .size(px(16.))
+    .flex_none()
+}
+
+impl RenderOnce for Button {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let enabled = self.enabled();
+        let reduced = self.reduced_motion || cx.reduce_motion();
+        let animate = self.animate_width && !reduced && !self.size.square() && !self.full_width;
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| {
+            let mut state = ButtonState::default();
+            state.slide.set(f32::from(self.loading));
+            state
+        });
+        let (hover, lift, slide, angle, width) = state.update(cx, |state, _| {
+            let now = Instant::now();
+            let dt = state
+                .previous_frame
+                .map_or(1. / 60., |t| now.duration_since(t).as_secs_f32().min(0.1));
+            if !window.is_window_active() {
+                state.lens.release(true, false);
+            }
+            if !animate {
+                state.target = None;
+            }
+            let moving = state.advance(&self, reduced, dt);
+            state.previous_frame = moving.then_some(now);
+            if moving {
+                window.request_animation_frame();
+            }
+            (
+                state.hovered,
+                state.lift.value,
+                state.slide.value,
+                state.angle,
+                state.target.map(|_| state.width.value),
+            )
+        });
+
+        let theme = self.theme;
+        let variant = self.variant;
+        let (bg, fg) = variant.colors(theme, hover);
+        let link = variant == ButtonVariant::Link;
+        let small = self.size == ButtonSize::Xs;
+        let height = self.size.height();
+        let padding = if link {
+            0.
+        } else {
+            self.size.padding(self.icon.is_some())
+        };
+        let text = self.loading_text.clone().filter(|_| self.loading);
+        let replace_content = text.is_some() || (self.loading && self.size.square());
+        let name = self
+            .aria_label
+            .or_else(|| text.clone())
+            .or_else(|| self.label.clone());
+        let label = text.or_else(|| self.label.clone());
+        // The outgoing label slides under the clip while the new one enters.
+        // Arbitrary child elements may only be consumed once per frame.
+        let outgoing = if self.loading {
+            self.label
+        } else {
+            self.loading_text.or(self.label)
+        };
+        let offset = (f32::from(self.loading) - slide) * height;
+        let row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .relative()
+            .top(px(offset))
+            .px(px(padding))
+            .when(self.loading, |row| row.child(spinner(angle, fg)))
+            .when_some(self.icon.filter(|_| !replace_content), |row, icon| {
+                row.child(
+                    div()
+                        .size(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon),
+                )
+            })
+            .children(label)
+            .when(!replace_content, |row| row.children(self.children));
+        // Measure the unshrunk row inside the clip, independent of the current
+        // animated width. This includes arbitrary GPUI children and font fallbacks.
+        let clip = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .h_full()
+            .when(animate, |el| {
+                let state = state.clone();
+                el.on_children_prepainted(move |bounds, window, cx| {
+                    if state.update(cx, |s, _| s.measure(bounds[0].size.width.into())) {
+                        window.request_animation_frame();
+                    }
+                })
+            })
+            .when_some(width, |el, w| el.w(px(w)))
+            .child(row)
+            .when(offset != 0., |clip| {
+                let y = (f32::from(!self.loading) - slide) * height;
+                clip.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .h_full()
+                        .top(px(y))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.))
+                        .when(!self.loading, |row| row.child(spinner(angle, fg)))
+                        .children(outgoing),
+                )
+            });
+
+        let paint_state = state.clone();
+        let lens = canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let lens = &paint_state.read(cx).lens;
+                lens.paint_button(bounds, bg, window);
+                if lens.is_pressed() {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase.capture() {
+                            paint_state.update(cx, |state, cx| {
+                                if event.dragging() {
+                                    state.lens.drag(event.position, true);
+                                } else {
+                                    state.lens.release(true, false);
+                                }
+                                cx.notify();
+                            });
+                        }
+                    });
+                }
+            },
+        )
+        .absolute()
+        .inset_0();
+
+        // A disabled frame must also discard GPUI's pending mouse/key
+        // down. The motion state above stays keyed to the original ID.
+        let id = if enabled {
+            self.id
+        } else {
+            (self.id, "disabled").into()
+        };
+        let mut root = div()
+            .id(id)
+            .role(Role::Button)
+            .when_some(name, |el, name| el.aria_label(name))
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .h(px(height))
+            .top(px(-lift))
+            .bg(bg)
+            .text_color(fg)
+            .font(theme::sans())
+            .font_weight(FontWeight::MEDIUM)
+            .text_size(px(if small { 12. } else { 14. }))
+            .whitespace_nowrap()
+            .when(!link, |el| el.rounded_full().child(lens))
+            .when(self.size.square(), |el| el.w(px(height)))
+            .when(self.full_width, |el| el.w_full())
+            .child(clip);
+
+        root = match variant {
+            ButtonVariant::Default | ButtonVariant::Destructive => {
+                root.shadow(vec![theme::shadow(0.1)])
+            }
+            ButtonVariant::Outline => root
+                .border_1()
+                .border_color(if hover {
+                    theme.foreground.opacity(0.3)
+                } else {
+                    theme.border
+                })
+                .shadow(vec![theme::shadow(0.04)]),
+            ButtonVariant::Link if hover => root.underline(),
+            _ => root,
+        };
+        if !enabled {
+            return root.opacity(0.5).cursor_not_allowed();
+        }
+
+        let hover_state = state.clone();
+        let down = state.clone();
+        let up = state.clone();
+        let outside = state.clone();
+        // GPUI turns a matching unmodified Enter/Space release into one click.
+        // Neither key-down repeats nor the lens pointer handlers run the action.
+        root.tab_index(0)
+            .when_some(self.focus, |el, focus| el.track_focus(&focus))
+            .cursor_pointer()
+            .focus_visible(move |style| {
+                style.shadow(vec![
+                    theme.focus_ring(variant == ButtonVariant::Destructive),
+                ])
+            })
+            .active(|style| style.opacity(0.9))
+            .on_hover(move |hovered, _, cx| {
+                hover_state.update(cx, |state, cx| {
+                    state.hovered = *hovered;
+                    cx.notify();
+                })
+            })
+            .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                down.update(cx, |state, cx| {
+                    state.lens.press(event.position);
+                    cx.notify();
+                })
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                up.update(cx, |state, cx| {
+                    state.lens.release(true, true);
+                    cx.notify();
+                })
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                outside.update(cx, |state, cx| {
+                    if state.lens.is_pressed() {
+                        state.lens.release(true, false);
+                        cx.notify();
+                    }
+                })
+            })
+            .on_click(move |event, window, cx| {
+                if matches!(event, ClickEvent::Keyboard(_)) {
+                    state.update(cx, |state, cx| {
+                        state.lens.flash = 0.18;
+                        cx.notify();
+                    });
+                }
+                if let Some(callback) = &self.on_click {
+                    callback(event, window, cx);
+                }
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_sizes_are_square_and_follow_text_sizes() {
+        use ButtonSize::*;
+        for (text, icon, height) in [
+            (Xs, IconXs, 32.),
+            (Sm, IconSm, 36.),
+            (Default, Icon, 40.),
+            (Lg, IconLg, 44.),
+        ] {
+            assert_eq!(text.height(), height);
+            assert_eq!(icon.height(), height);
+            assert!(!text.square() && icon.square());
+            assert!(text.padding(true) < text.padding(false));
+            assert_eq!(icon.padding(true), 0.);
+        }
+    }
+
+    #[test]
+    fn disabled_and_loading_cancel_the_press_and_remove_activation() {
+        for button in [
+            Button::new("a").disabled(true),
+            Button::new("b").loading(true),
+        ] {
+            assert!(!button.enabled());
+            let mut state = ButtonState::default();
+            state.lens.press(point(px(0.), px(0.)));
+            state.advance(&button, false, 1. / 60.);
+            assert!(!state.lens.is_pressed());
+            assert_eq!(state.angle > 0., button.loading);
+        }
+        assert!(Button::new("b").enabled());
+    }
+
+    #[test]
+    fn width_can_reverse_during_loading_then_settle() {
+        let mut state = ButtonState::default();
+        let button = Button::new("save").animate_width(true);
+        assert!(!state.measure(92.));
+        assert!(state.measure(150.));
+        let button = button.loading(true);
+        assert!(state.advance(&button, false, 1. / 60.));
+        assert!((92. ..150.).contains(&state.width.value));
+        assert!(state.measure(92.));
+        let button = button.loading(false);
+        for _ in 0..120 {
+            if !state.advance(&button, false, 1. / 60.) {
+                assert_eq!(state.width.value, 92.);
+                assert_eq!(state.slide.value, 0.);
+                return;
+            }
+        }
+        panic!("button never settled");
+    }
+
+    #[test]
+    fn reduced_motion_uses_a_static_loading_indicator_and_natural_width() {
+        let mut state = ButtonState::default();
+        let button = Button::new("save").loading(true);
+        state.measure(80.);
+        state.measure(124.);
+        assert!(!state.advance(&button, true, 1. / 60.));
+        assert_eq!(state.target, None);
+        assert_eq!(state.slide.value, 1.);
+        assert_eq!(state.angle, 0.);
+    }
+}

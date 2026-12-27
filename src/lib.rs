@@ -5,7 +5,7 @@ pub mod glass;
 pub mod motion;
 pub mod theme;
 
-pub use components::{Card, CardHeader, Label};
+pub use components::{Button, ButtonSize, ButtonVariant, Card, CardHeader, Label};
 pub use theme::Theme;
 
 /// Experimental components available with the `labs` feature.

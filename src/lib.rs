@@ -3,6 +3,8 @@
 pub mod components;
 pub mod glass;
 pub mod motion;
+pub mod overlay;
+pub use overlay::{OverlayHost, OverlayStack};
 pub mod text;
 pub mod theme;
 

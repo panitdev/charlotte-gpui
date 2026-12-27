@@ -266,6 +266,8 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // Preview animation at display cadence even under the power-saver profile.
+                low_power_frame_interval: None,
                 ..Default::default()
             },
             |window, cx| {

@@ -43,6 +43,7 @@ impl Focusable for TextState {
 
 pub struct TextBuilder {
     multiline: bool,
+    max_rows: usize,
     value: SharedString,
     placeholder: SharedString,
 }
@@ -58,11 +59,18 @@ impl TextBuilder {
         self
     }
 
+    /// Cap automatic growth for bounded composers. Additional lines scroll.
+    /// Single-line editors ignore this setting.
+    pub fn max_rows(mut self, rows: usize) -> Self {
+        self.max_rows = rows.max(1);
+        self
+    }
+
     pub fn build(self, window: &mut Window, cx: &mut Context<TextState>) -> TextState {
         let editor = if self.multiline {
             let state = cx.new(|cx| {
                 TextareaState::new(window, cx)
-                    .auto_grow(2, 8)
+                    .auto_grow(1, self.max_rows)
                     .soft_wrap(true)
                     .placeholder(self.placeholder)
                     .default_value(self.value)
@@ -90,12 +98,13 @@ impl TextState {
     pub fn input() -> TextBuilder {
         TextBuilder {
             multiline: false,
+            max_rows: usize::MAX,
             value: SharedString::default(),
             placeholder: SharedString::default(),
         }
     }
 
-    /// Wrap and grow from two to eight lines, then scroll inside the editor.
+    /// Wrap and grow with the content. Use [TextBuilder::max_rows] to limit the height.
     pub fn textarea() -> TextBuilder {
         TextBuilder {
             multiline: true,

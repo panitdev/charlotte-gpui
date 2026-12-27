@@ -1703,7 +1703,7 @@ impl RenderOnce for AgentChat {
         }) = self.composer
         {
             let disabled = sending || draft.read(cx).value(cx).trim().is_empty();
-            let editor = Textarea::new("draft", &draft).theme(t);
+            let editor = Textarea::new("draft", &draft).theme(t).resizable(false);
             let measure = state.clone();
             let submit = Rc::new(move |window: &mut Window, cx: &mut App| {
                 let text = draft.read(cx).value(cx);

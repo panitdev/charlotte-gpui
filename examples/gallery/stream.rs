@@ -28,6 +28,7 @@ impl Stream {
     pub fn new(_stack: OverlayStack, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let draft = cx.new(|cx| {
             TextState::textarea()
+                .max_rows(8)
                 .default_value(PREVIEW)
                 .placeholder("Message the agent")
                 .build(window, cx)

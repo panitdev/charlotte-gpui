@@ -94,3 +94,11 @@ Linux X11 가상 창(Xvfb, SwiftShader)에서 확인했다. Select를 연 채 Ta
 | AmbientBackground / Default, Contained | Ambient의 범위, 디버그, 모션 줄이기 스위치 | 그라데이션 텍스처 5개, 키프레임, 정지·재개 검사. 반투명 카드에 배경 블러 생략 |
 
 Linux Xvfb와 SwiftShader에서 Navigation 및 중첩 Drawer를 열고 필수 FlowDialog의 외부 클릭과 Escape 차단, Tab과 Enter로 검토 화면 진입을 확인했다. 대화 응답을 생성하면서 위로 스크롤한 후 창 폭을 960px에서 720px로 줄였을 때 이전 메시지가 계속 보였다. Ambient에서 960 × 880 창의 연속 60회 렌더 간격 p95는 48.2ms였다. 이 값은 소프트웨어 렌더러에서 측정한 전체 뷰 갱신 간격이며 실제 GPU 시간이나 배경 효과의 추가 비용은 측정하지 않았다.
+
+## Input과 Textarea 재비교
+
+동일한 [비교 화면](../examples/comparison.rs)을 Xvfb에서 라이트·다크로 캡처해 React의 빈 값·포커스·검증 실패·비활성 필드와 대조했다. Input은 20px 라벨 줄 높이, 필수 표시 2px 간격, 45px 외곽 높이와 20px 상태 아이콘을 사용한다. 상태 아이콘은 500/22 스프링, 힌트와 오류 문구는 높이 180ms·불투명도 120ms·이동 150ms로 전환한다.
+
+Textarea는 편집기의 내장 여백을 고려해 좌우 12px, 상하 8px, 최소 높이 64px를 적용한다. 768px 미만에서는 16px/24px, 그 외에는 14px/20px로 표시한다. 우측 아래 핸들로 64px에서 124px까지 늘리고 세 줄을 입력해 자동 확장을 확인했다. `TextState::textarea().max_rows(n)`으로 자동 확장 한도를 정할 수 있다. 채팅 예제는 8줄로 제한한다.
+
+브라우저 철자 검사 밑줄, 전용 날짜·시간·색상 선택기, 글꼴 래스터화와 비활성 텍스트의 불투명도는 차이가 남는다.

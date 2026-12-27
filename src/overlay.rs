@@ -61,8 +61,13 @@ impl RenderOnce for Layer {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
                     window.prevent_default();
-                    if self.escape && !event.is_held {
-                        self.stack.close(window, cx);
+                    if !event.is_held {
+                        if self.escape {
+                            self.stack.close(window, cx);
+                        } else {
+                            // Custom layers can retain their contents for an exit transition.
+                            (self.keys)(event, window, cx);
+                        }
                     }
                 } else {
                     (self.keys)(event, window, cx);

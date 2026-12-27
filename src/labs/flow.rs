@@ -1,10 +1,12 @@
 //! In-place navigation inside a single modal layer. Keep form entities in the
 //! caller and capture them in the body builder so revisiting a page preserves edits.
+use crate::motion::{Spring, ease};
 use crate::{Button, ButtonSize, ButtonVariant, OverlayStack, Theme, theme};
 use gpui::{
     App, Entity, FocusHandle, FontWeight, MouseButton, Role, SharedString, Window, black, div,
     prelude::*, px,
 };
+use std::time::Instant;
 
 /// Bottom-aligned command surface with nested destinations.
 pub type CommandDrawer = FlowPanel<true>;
@@ -20,6 +22,131 @@ pub struct FlowPanel<const DRAWER: bool> {
 #[derive(Default)]
 struct History {
     pages: Vec<SharedString>,
+    previous: Option<(Instant, Option<SharedString>, usize)>,
+    entered: Option<Instant>,
+    exit: Option<(Instant, f32)>,
+    height: Height,
+}
+
+#[derive(Default)]
+struct Height {
+    value: Spring,
+    target: f32,
+    from: f32,
+    changed: Option<Instant>,
+    last: Option<Instant>,
+}
+
+impl Height {
+    fn measure(&mut self, height: f32, now: Instant) -> bool {
+        if (self.target - height).abs() < 0.5 {
+            return false;
+        }
+        if self.target == 0. {
+            self.value.set(height);
+        }
+        self.from = self.value.value;
+        self.target = height;
+        self.changed = Some(now);
+        self.last = Some(now);
+        true
+    }
+    fn advance(&mut self, now: Instant, drawer: bool, reduced: bool) -> bool {
+        let Some(start) = self.changed else {
+            return false;
+        };
+        let elapsed = now.duration_since(start).as_secs_f32();
+        let dt = now
+            .duration_since(self.last.replace(now).unwrap_or(start))
+            .as_secs_f32();
+        if !reduced && elapsed < 0.65 {
+            if drawer {
+                if self.value.step(self.target, dt, 350., 30., 1.) {
+                    return true;
+                }
+            } else if elapsed < 0.25 && self.from != self.target {
+                self.value
+                    .set(self.from + (self.target - self.from) * ease(elapsed / 0.25));
+                return true;
+            }
+        }
+        self.value.set(self.target);
+        self.changed = None;
+        false
+    }
+}
+
+struct Frame {
+    visibility: f32,
+    opacity: f32,
+    page: Option<SharedString>,
+    depth: usize,
+    height: f32,
+    active: bool,
+    closing: bool,
+    outgoing: bool,
+}
+
+impl History {
+    fn visibility(&self, now: Instant) -> f32 {
+        if let Some((start, from)) = self.exit {
+            return from * (1. - ease(now.duration_since(start).as_secs_f32() / 0.20));
+        }
+        self.entered.map_or(0., |start| {
+            ease(now.duration_since(start).as_secs_f32() / 0.30)
+        })
+    }
+    fn dismiss(&mut self, now: Instant) {
+        if self.exit.is_none() {
+            self.exit = Some((now, self.visibility(now)));
+        }
+    }
+    fn frame(&mut self, now: Instant, drawer: bool, reduced: bool) -> Frame {
+        self.entered.get_or_insert(now);
+        let closing = self.exit.is_some();
+        let visibility = if reduced {
+            f32::from(!closing)
+        } else {
+            self.visibility(now)
+        };
+        let mut active = self.height.advance(now, drawer, reduced);
+        let mut page = self.pages.last().cloned();
+        let mut depth = self.pages.len();
+        let mut opacity = 1.;
+        let mut outgoing = false;
+        if let Some((start, old, old_depth)) = &self.previous {
+            let elapsed = now.duration_since(*start).as_secs_f32();
+            let fade = if drawer { 0.12 } else { 0.25 };
+            let delay = if drawer { 0. } else { fade };
+            if reduced || elapsed >= 2. * fade + delay {
+                self.previous = None;
+            } else {
+                active = true;
+                outgoing = elapsed < fade;
+                if outgoing {
+                    page = old.clone();
+                    depth = *old_depth;
+                }
+                let t = if outgoing {
+                    elapsed / fade
+                } else {
+                    ((elapsed - fade - delay) / fade).max(0.)
+                };
+                let amount = if drawer { t } else { ease(t) };
+                opacity = if outgoing { 1. - amount } else { amount };
+            }
+        }
+        Frame {
+            visibility,
+            opacity,
+            page,
+            depth,
+            height: self.height.value.value,
+            active: active || closing || visibility < 1.,
+            closing,
+            outgoing,
+        }
+    }
 }
 
 impl History {
@@ -57,7 +184,14 @@ impl Flow {
     fn navigate(&self, change: impl FnOnce(&mut History), window: &mut Window, cx: &mut App) {
         if self.stack.is_top(&self.layer, cx) {
             self.history.update(cx, |h, cx| {
+                if h.exit.is_some() {
+                    return;
+                }
+                let old = (Instant::now(), h.pages.last().cloned(), h.pages.len());
                 change(h);
+                if h.pages.len() != old.2 {
+                    h.previous = Some(old);
+                }
                 cx.notify();
             });
             window.focus(&self.layer, cx);
@@ -68,7 +202,8 @@ impl Flow {
     /// Explicit completion is available even in a non-dismissible flow.
     pub fn finish(&self, window: &mut Window, cx: &mut App) {
         if self.stack.is_top(&self.layer, cx) {
-            self.stack.close(window, cx);
+            self.history.update(cx, |h, _| h.dismiss(Instant::now()));
+            window.refresh();
         }
     }
 }
@@ -104,12 +239,31 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
         let owner = stack.clone();
         let panel = cx.focus_handle().tab_index(isize::MIN);
         let t = self.theme;
+        let keys = history.clone();
         stack.push(
             restore,
-            self.dismissible,
-            |_, _, _| {},
+            false,
+            move |event, window, cx| {
+                if event.keystroke.key == "escape" && self.dismissible {
+                    keys.update(cx, |h, _| h.dismiss(Instant::now()));
+                    window.refresh();
+                }
+            },
             move |layer, window, cx| {
-                let page = history.read(cx).pages.last().cloned();
+                let reduced = cx.reduce_motion();
+                let frame = history.update(cx, |h, _| h.frame(Instant::now(), DRAWER, reduced));
+                if frame.closing && frame.visibility <= 0. && owner.is_top(layer, cx) {
+                    let owner = owner.clone();
+                    let layer = layer.clone();
+                    window.defer(cx, move |window, cx| {
+                        if owner.is_top(&layer, cx) {
+                            owner.close(window, cx)
+                        }
+                    });
+                } else if frame.active {
+                    window.request_animation_frame();
+                }
+                let page = frame.page;
                 let title = page.clone().unwrap_or_else(|| self.title.clone());
                 let flow = Flow {
                     page,
@@ -122,7 +276,11 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
                 let close = flow.clone();
                 let screen = window.viewport_size();
                 let sheet = DRAWER || screen.width < px(640.);
-                if layer.is_focused(window) {
+                if layer.is_focused(window)
+                    && !frame.outgoing
+                    && !frame.closing
+                    && frame.opacity > 0.
+                {
                     let layer = layer.clone();
                     let panel = panel.clone();
                     window.defer(cx, move |window, cx| {
@@ -167,6 +325,21 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
                                 .on_click(move |_, w, c| close.finish(w, c)),
                         )
                     });
+                let measure = history.clone();
+                let limit = if DRAWER {
+                    (screen.height * 0.9).min(px(420.))
+                } else {
+                    screen.height * 0.9
+                };
+                let offset = if sheet {
+                    if frame.height > 0. {
+                        px(frame.height).min(limit)
+                    } else {
+                        limit
+                    }
+                } else {
+                    px(16.)
+                };
                 let surface = div()
                     .id("flow")
                     .role(Role::Dialog)
@@ -177,7 +350,14 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
                     .flex()
                     .flex_col()
                     .w(if sheet { screen.width } else { px(512.) })
-                    .max_h(screen.height * 0.9)
+                    .max_h(limit)
+                    .relative()
+                    .top(offset * (1. - frame.visibility))
+                    .opacity(frame.visibility)
+                    .when(frame.height > 0. && !reduced, |el| {
+                        el.h(px(frame.height).min(limit))
+                    })
+                    .overflow_hidden()
                     .bg(t.background)
                     .text_color(t.foreground)
                     .font(theme::sans())
@@ -189,15 +369,28 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
                     .when(!sheet, |el| el.rounded(px(24.)))
                     .child(
                         div()
-                            .id(("page", history.read(cx).pages.len()))
+                            .on_children_prepainted(move |bounds, window, cx| {
+                                if measure.update(cx, |h, _| {
+                                    h.height
+                                        .measure(bounds[0].size.height.into(), Instant::now())
+                                }) {
+                                    window.request_animation_frame();
+                                }
+                            })
+                            .id(("page", frame.depth))
                             .min_h_0()
                             .overflow_y_scroll()
-                            .p_5()
-                            .flex()
-                            .flex_col()
-                            .gap_4()
-                            .child(header)
-                            .child(body(flow, window, cx)),
+                            .opacity(frame.opacity)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_none()
+                                    .p_5()
+                                    .gap_4()
+                                    .child(header)
+                                    .child(body(flow, window, cx)),
+                            ),
                     );
                 div()
                     .size_full()
@@ -210,7 +403,7 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
                             .absolute()
                             .inset_0()
                             .occlude()
-                            .bg(black().opacity(0.5))
+                            .bg(black().opacity(0.5 * frame.visibility))
                             .on_mouse_down(MouseButton::Left, move |_, w, c| {
                                 c.stop_propagation();
                                 w.prevent_default();
@@ -220,6 +413,10 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
                             }),
                     )
                     .child(surface)
+                    .when(
+                        frame.outgoing || frame.closing || frame.opacity == 0.,
+                        |el| el.child(div().absolute().inset_0().occlude()),
+                    )
                     .into_any_element()
             },
             window,
@@ -231,6 +428,40 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn flow_keeps_old_content_until_faded_then_reveals_new_page() {
+        use std::time::Duration;
+        let t = Instant::now();
+        let mut h = History {
+            previous: Some((t, None, 0)),
+            pages: vec!["Next".into()],
+            ..Default::default()
+        };
+        let at = |ms| t + Duration::from_millis(ms);
+        assert!(h.frame(at(120), false, false).outgoing);
+        assert_eq!(h.frame(at(350), false, false).opacity, 0.);
+        assert!(h.frame(at(600), false, false).opacity > 0.);
+        assert!(!h.frame(at(760), false, false).active);
+        h.dismiss(at(800));
+        assert_eq!(h.frame(at(810), false, true).visibility, 0.);
+    }
+
+    #[test]
+    fn height_retargets_from_visible_size_and_reduced_motion_settles() {
+        use std::time::Duration;
+        let now = Instant::now();
+        let mut h = Height::default();
+        h.measure(150., now);
+        h.measure(240., now);
+        let t = now + Duration::from_millis(50);
+        assert!(h.advance(t, true, false));
+        assert!((150. ..240.).contains(&h.value.value));
+        h.measure(120., t);
+        assert_eq!(h.from, h.value.value);
+        assert!(!h.advance(t, true, true));
+        assert_eq!(h.value.value, 120.);
+    }
+
     #[test]
     fn nested_pages_do_not_duplicate_and_reopen_at_root() {
         let mut history = History::default();

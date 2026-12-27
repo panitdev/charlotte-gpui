@@ -86,8 +86,8 @@ Linux X11 가상 창(Xvfb, SwiftShader)에서 확인했다. Select를 연 채 Ta
 | ActionRow / Interactive, Disabled | Navigation의 Profile, Contact 및 Flows의 메뉴 행 | 클릭 콜백과 비활성 상태. 아이콘은 시스템 글꼴 기호로 대체 |
 | Collapsible / Controlled, Disabled | Navigation의 About this preview | 열림 반전과 모션 줄이기 검사. 내장 트리거 사용 |
 | Sidebar / Collapsible, Links | Navigation의 Account, Security, Workspace | 숨은 자식의 활성 상태 전파와 유효 경로 복구 검사. 패널 슬라이드, 접기, 강조 위치와 너비 전환 지원. 링크는 앱 콜백으로 연결 |
-| CommandDrawer / Nested | Flows의 Command drawer → Settings → Profile | 중첩 경로와 뒤로 가기 검사. 드래그 닫기와 화면 전환 애니메이션 미지원 |
-| FlowDialog / Default, NonDismissible, Mobile | Flows의 Flow dialog와 Required setup | 이름 편집 후 검토 및 저장. 작은 창에서 하단 정렬. 높이와 불투명도 전환 애니메이션 미지원 |
+| CommandDrawer / Nested | Flows의 Command drawer → Settings → Profile | 중첩 경로와 뒤로 가기 검사. 진입·퇴장, 스프링 높이, 순차 페이드 지원. 동시 블러와 드래그 닫기 생략 |
+| FlowDialog / Default, NonDismissible, Mobile | Flows의 Flow dialog와 Required setup | 이름 편집 후 검토 및 저장. 작은 창에서 하단 정렬. 내용 교체 시 이전 단계가 사라진 뒤 높이와 불투명도 전환 |
 | StreamText / Replay | Streaming에서 Stream example로 새 응답 생성 | UTF-8 경계, 스트리밍 속도와 모션 줄이기 검사. 사용자 정의 렌더러 지원 |
 | AgentRun / States, ThinkingControlled, Streaming | Streaming의 Agent run | 도구 상태, 접기, 진행 중인 텍스트 표시. 타임라인 그리기와 접기, 상태 전환 지원. 미리보기 페이드는 테마 배경색 사용 |
 | AgentChat / History, Queued, Streaming, JumpToLatest | Streaming의 로컬 대화와 메시지 대기열 | 전송 시 말풍선 이동과 입력 대기 표시, 스크롤 복귀 지원. 글자 단위 경로 변형은 생략. 승인·인용·재시도 등은 앱의 사용자 정의 행으로 구성 |

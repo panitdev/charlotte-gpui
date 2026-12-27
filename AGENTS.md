@@ -9,8 +9,10 @@ Preserve Charlotte interaction semantics. Evaluate Liquid Glass against native
 motion, optical quality and frame cost using the plan's Switch experiment.
 
 Ship a single library crate, `charlotte-gpui`, with one root Cargo.toml and one
-release version. Organize components and shared code as Rust modules. Gate Labs
-behind the opt-in `labs` feature and keep the gallery in examples/gallery.rs.
+release version. Follow ZeroVer: stay on 0.x, raise x for any breaking change
+(including a new GPUI 0.x) and y for compatible ones. Organize components and
+shared code as Rust modules. Gate Labs behind the opt-in `labs` feature and keep
+the gallery in examples/gallery.rs.
 
 Work in phase order. Group checks and run them alongside subsequent work.
 Manual interaction and performance checks are optional, tracked separately

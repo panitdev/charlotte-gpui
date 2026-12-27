@@ -7,7 +7,7 @@ CARGO_TARGET_DIR=$(realpath -m "$CARGO_TARGET_DIR")
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cargo package --locked --list "$@" | tee "$tmp/files"
-if grep -Ev '^(LICENSE-(MIT|APACHE)$|src/|examples/|Cargo\.(lock|toml(\.orig)?)$|README\.md$|\.cargo_vcs_info\.json$)' "$tmp/files"; then
+if grep -Ev '^(LICENSE-(MIT|APACHE)$|src/|examples/|Cargo\.(lock|toml(\.orig)?)$|(README|CHANGELOG)\.md$|\.cargo_vcs_info\.json$)' "$tmp/files"; then
     echo "Unexpected file in package" >&2
     exit 1
 fi

@@ -96,6 +96,15 @@ cargo run --locked --example gallery --features labs
 
 Linux X11 가상 창에서 주요 동작을 확인했다. Wayland 실기기, 한글 IME 조합, 보조 기술의 실제 읽기 순서와 렌즈의 프레임 비용은 별도 검증 대상이다. 키보드 포커스, GPUI 역할과 접근성 이름을 사용하며 브라우저 DOM 속성이나 HTML 폼 제출은 제공하지 않는다. 아이콘 전용 버튼에는 `.aria_label(...)`로 접근성 이름을 지정한다. Liquid Glass는 직접 그리는 표면 색을 이용하며 임의의 창 배경을 샘플링하지 않는다.
 
+## 버전 정책
+
+[ZeroVer](https://0ver.org/)를 따른다. 버전은 `0.x.y`를 유지하며 `1.0`은 계획하지 않는다.
+
+- 호환성이 깨지는 변경은 `x`를 올린다. 최소 지원 GPUI의 `0.x`가 바뀌는 경우도 포함한다. GPUI 타입이 공개 API에 드러나기 때문이다.
+- 호환되는 기능 추가와 수정은 `y`를 올린다. `labs` 기능에도 같은 규칙을 적용한다.
+
+Cargo는 `"0.1.0"`을 `0.1.x`로 해석하므로 `cargo update`로 호환되지 않는 버전이 설치되지 않는다. 변경 내용은 [변경 기록](https://github.com/panitdev/charlotte-gpui/blob/main/CHANGELOG.md)에서 확인한다.
+
 ## 라이선스와 자산
 
 Charlotte GPUI 포트는 MIT 또는 Apache-2.0 중 하나를 선택해 사용할 수 있다(`MIT OR Apache-2.0`). 이 조건은 이 저장소의 GPUI 포트에만 적용된다.

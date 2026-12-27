@@ -546,3 +546,84 @@ fn dialog_exit_unmounts_body_and_allows_immediate_reopen() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn hangul_composer_submits_exactly_once() {
+    mount(
+        |w, cx| {
+            let state = cx.new(|cx| TextareaState::builder().submit_on_enter(true).build(w, cx));
+            (
+                state.clone(),
+                Box::new(move |_, _| Textarea::new("draft", &state).into_any_element()),
+            )
+        },
+        |w, cx, state| {
+            let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
+            let out = sent.clone();
+            cx.subscribe(state, move |_, event: &TextEvent, _| {
+                if let TextEvent::Submit(v) = event {
+                    out.borrow_mut().push(v.to_string());
+                }
+            })
+            .detach();
+            let editor = state.read(cx).editor.clone();
+            state.focus_handle(cx).focus(w, cx);
+            draw(w, cx);
+            editor.update(cx, |e, cx| {
+                e.replace_text_in_range(None, "한", w, cx);
+                e.replace_and_mark_text_in_range(None, "글", None, w, cx);
+            });
+            key(w, cx, "enter");
+            assert!(state.read(cx).is_composing(cx));
+            editor.update(cx, |e, cx| e.replace_text_in_range(None, "글", w, cx));
+            key(w, cx, "enter");
+            after_events(w, cx, move |w, cx| {
+                assert_eq!(sent.borrow().as_slice(), ["한글"]);
+                key(w, cx, "shift-enter");
+                after_events(w, cx, move |_, cx| {
+                    assert_eq!(sent.borrow().as_slice(), ["한글"]);
+                    assert_eq!(editor.read(cx).value().as_ref(), "한글\n");
+                });
+            });
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn password_hides_accessibility_value() {
+    mount(
+        |w, cx| {
+            let state = cx.new(|cx| {
+                InputState::builder()
+                    .masked(true)
+                    .default_value("secret123")
+                    .build(w, cx)
+            });
+            (
+                state.clone(),
+                Box::new(move |_, _| {
+                    Input::new("password", &state)
+                        .label("Password")
+                        .into_any_element()
+                }),
+            )
+        },
+        |w, cx, state| {
+            assert!(state.read(cx).editor.read(cx).presentation().is_masked());
+            assert_eq!(state.read(cx).value(cx).as_ref(), "secret123");
+            if let Some(tree) = w.debug_a11y_tree_json() {
+                assert!(!tree.contains("secret123"));
+            }
+        },
+    );
+}
+
+// Native input events are translated by the state and delivered to the
+// owner in a second batch of effects.
+fn after_events(w: &Window, cx: &mut App, check: impl FnOnce(&mut Window, &mut App) + 'static) {
+    w.defer(cx, move |w, cx| {
+        w.defer(cx, move |w, cx| w.defer(cx, check))
+    });
+}

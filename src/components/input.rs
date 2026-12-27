@@ -9,7 +9,9 @@ use gpui::{
     point, prelude::*, px, size,
 };
 use gpui_component::ElementExt;
-use gpui_component::input::{Input as NativeInput, Textarea as NativeTextarea};
+use gpui_component::input::{
+    Enter, Input as NativeInput, InputContentType, Textarea as NativeTextarea,
+};
 use std::time::Instant;
 
 type Validator = Box<dyn Fn(&str) -> Option<SharedString>>;
@@ -280,6 +282,7 @@ impl RenderOnce for Input {
         let theme = self.theme;
         let focus = state.focus_handle(cx);
         let focused = focus.is_focused(window) && !self.disabled;
+        let masked = editor.read(cx).presentation().is_masked();
         let value = state.value(cx);
         let status = status(
             &value,
@@ -308,6 +311,7 @@ impl RenderOnce for Input {
                 .map(|hint| (hint, false)),
             _ => None,
         };
+        let guard = editor.clone();
         let editor = editor.clone();
         let (glow, height, alpha, offset) = animation.update(cx, |a, cx| {
             a.update(
@@ -372,6 +376,7 @@ impl RenderOnce for Input {
                     .when(value.is_empty() && !self.disabled, |el| el.opacity(0.7))
                     .child(
                         NativeInput::new(&editor)
+                            .when(masked, |el| el.content_type(InputContentType::Password))
                             .when(!self.label.is_empty(), |el| {
                                 el.aria_label(self.label.clone())
                             })
@@ -399,6 +404,14 @@ impl RenderOnce for Input {
             );
         div()
             .id(self.id)
+            .capture_action(move |_: &Enter, _, cx| {
+                if guard.read(cx).is_composing() {
+                    cx.stop_propagation();
+                }
+            })
+            // A native submit propagates Enter. Consume it before GPUI
+            // falls back to inserting the key's character as IME input.
+            .on_action(|_: &Enter, _, cx| cx.stop_propagation())
             .w_full()
             .when(
                 !self.label.is_empty() || self.label_action.is_some(),
@@ -610,6 +623,7 @@ impl RenderOnce for Textarea {
         let theme = self.theme;
         let focused = focus.is_focused(window) && !self.disabled;
         let compact = window.viewport_size().width < px(768.);
+        let guard = editor.clone();
         let editor = editor.clone();
         let (height, glow) = layout.update(cx, |s, cx| {
             let amount = s
@@ -693,6 +707,14 @@ impl RenderOnce for Textarea {
             });
         div()
             .id(self.id)
+            .capture_action(move |_: &Enter, _, cx| {
+                if guard.read(cx).is_composing() {
+                    cx.stop_propagation();
+                }
+            })
+            // A native submit propagates Enter. Consume it before GPUI
+            // falls back to inserting the key's character as IME input.
+            .on_action(|_: &Enter, _, cx| cx.stop_propagation())
             .w_full()
             .when(!self.label.is_empty(), |el| {
                 el.child(

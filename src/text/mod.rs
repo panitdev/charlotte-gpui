@@ -14,45 +14,72 @@ use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, SharedString, Window, prelude::*,
 };
 use gpui_component::input::{
-    InputEvent, InputState as NativeInput, TextareaState as NativeTextarea,
+    InputEvent, InputState as NativeInput, Rope, TextareaState as NativeTextarea,
 };
 use std::ops::Range;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TextEvent {
     Change(SharedString),
-    /// Enter outside IME composition in a single-line field.
+    /// Enter outside IME composition in a single-line field or opt-in composer.
     Submit(SharedString),
     Focus,
     Blur,
 }
 
+// Even a generic event logger must not expose a password.
+impl std::fmt::Debug for TextEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Change(_) => "Change([redacted])",
+            Self::Submit(_) => "Submit([redacted])",
+            Self::Focus => "Focus",
+            Self::Blur => "Blur",
+        })
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct InputBuilder {
+    masked: bool,
     value: SharedString,
     placeholder: SharedString,
 }
 
 #[derive(Clone, Default)]
 pub struct TextareaBuilder {
+    submit_on_enter: bool,
     value: SharedString,
     placeholder: SharedString,
     max_rows: Option<usize>,
 }
 
 impl InputBuilder {
+    /// Mask display and omit the accessibility value. The editor, its native
+    /// undo history and application callbacks still handle the actual text.
+    pub fn masked(mut self, masked: bool) -> Self {
+        self.masked = masked;
+        self
+    }
     pub fn build(self, window: &mut Window, cx: &mut Context<InputState>) -> InputState {
         let editor = cx.new(|cx| {
             NativeInput::new(window, cx)
+                .masked(self.masked)
                 .placeholder(self.placeholder)
                 .default_value(self.value)
         });
-        InputState::listen(editor, window, cx)
+        InputState::listen(editor, true, window, cx)
     }
 }
 
 impl TextareaBuilder {
+    /// Emit [TextEvent::Submit] on Enter. Shift+Enter inserts a line break.
+    /// By default plain Enter also inserts a line break.
+    pub fn submit_on_enter(mut self, enabled: bool) -> Self {
+        self.submit_on_enter = enabled;
+        self
+    }
     /// Cap automatic growth for bounded composers. Additional lines scroll.
     pub fn max_rows(mut self, rows: usize) -> Self {
         self.max_rows = Some(rows.max(1));
@@ -63,10 +90,11 @@ impl TextareaBuilder {
             NativeTextarea::new(window, cx)
                 .auto_grow(1, self.max_rows.unwrap_or(usize::MAX))
                 .soft_wrap(true)
+                .submit_on_enter(self.submit_on_enter)
                 .placeholder(self.placeholder)
                 .default_value(self.value)
         });
-        TextareaState::listen(editor, window, cx)
+        TextareaState::listen(editor, self.submit_on_enter, window, cx)
     }
 }
 
@@ -78,7 +106,7 @@ macro_rules! field {
             pub(crate) editor: Entity<$native>,
             pub(crate) touched: bool,
             pending: Option<SharedString>,
-            committed: SharedString,
+            committed: Rope,
         }
 
         impl EventEmitter<TextEvent> for $state {}
@@ -106,6 +134,7 @@ macro_rules! field {
 
             fn listen(
                 editor: Entity<$native>,
+                submit_on_enter: bool,
                 window: &mut Window,
                 cx: &mut Context<Self>,
             ) -> Self {
@@ -116,26 +145,34 @@ macro_rules! field {
                     cx.notify();
                 })
                 .detach();
-                cx.subscribe_in(&editor, window, |this, _, event: &InputEvent, w, cx| {
-                    this.reconcile(w, cx);
-                    match event {
-                        InputEvent::Change => {}
-                        InputEvent::PressEnter { .. } => {
-                            if can_submit($multiline, this.is_composing(cx)) {
-                                cx.emit(TextEvent::Submit(this.value(cx)));
+                cx.subscribe_in(
+                    &editor,
+                    window,
+                    move |this, _, event: &InputEvent, w, cx| {
+                        this.reconcile(w, cx);
+                        match event {
+                            InputEvent::Change => {}
+                            InputEvent::PressEnter { shift, .. } => {
+                                if can_submit(
+                                    submit_on_enter,
+                                    $multiline && *shift,
+                                    this.is_composing(cx),
+                                ) {
+                                    cx.emit(TextEvent::Submit(this.value(cx)));
+                                }
+                            }
+                            InputEvent::Focus => cx.emit(TextEvent::Focus),
+                            InputEvent::Blur => {
+                                this.touched = true;
+                                cx.emit(TextEvent::Blur);
                             }
                         }
-                        InputEvent::Focus => cx.emit(TextEvent::Focus),
-                        InputEvent::Blur => {
-                            this.touched = true;
-                            cx.emit(TextEvent::Blur);
-                        }
-                    }
-                    cx.notify();
-                })
+                        cx.notify();
+                    },
+                )
                 .detach();
                 Self {
-                    committed: editor.read(cx).value(),
+                    committed: editor.read(cx).text().clone(),
                     editor,
                     touched: false,
                     pending: None,
@@ -146,10 +183,10 @@ macro_rules! field {
                 if self.is_composing(cx) {
                     return;
                 }
-                let value = self.value(cx);
-                if self.committed != value {
-                    self.committed = value.clone();
-                    cx.emit(TextEvent::Change(value));
+                let text = self.editor.read(cx).text();
+                if &self.committed != text {
+                    self.committed = text.clone();
+                    cx.emit(TextEvent::Change(self.value(cx)));
                 }
                 if self.pending.is_some() {
                     // A Change subscriber may supersede the pending replacement.
@@ -190,7 +227,7 @@ macro_rules! field {
                 ) {
                     self.editor
                         .update(cx, |state, cx| state.set_value(value, window, cx));
-                    self.committed = self.value(cx);
+                    self.committed = self.editor.read(cx).text().clone();
                 }
             }
         }
@@ -215,8 +252,8 @@ fn replacement(
     }
 }
 
-fn can_submit(multiline: bool, composing: bool) -> bool {
-    !multiline && !composing
+fn can_submit(enabled: bool, newline: bool, composing: bool) -> bool {
+    enabled && !newline && !composing
 }
 
 #[cfg(test)]
@@ -225,10 +262,10 @@ mod tests {
 
     #[test]
     fn enter_keeps_preedit_and_multiline_changes_local() {
-        assert!(can_submit(false, false));
-        assert!(!can_submit(false, true));
-        assert!(!can_submit(true, false));
-        assert!(!can_submit(true, true));
+        assert!(can_submit(true, false, false));
+        assert!(!can_submit(true, false, true));
+        assert!(!can_submit(true, true, false));
+        assert!(!can_submit(false, false, false));
     }
 
     #[test]
@@ -253,5 +290,14 @@ mod tests {
             None
         );
         assert_eq!(pending, None);
+    }
+    #[test]
+    fn debug_redacts_secrets() {
+        for event in [
+            TextEvent::Change("secret".into()),
+            TextEvent::Submit("secret".into()),
+        ] {
+            assert!(!format!("{event:?}").contains("secret"));
+        }
     }
 }

@@ -43,6 +43,7 @@ impl ComposerView {
         } else {
             1.
         };
+        let guard = editor.clone();
         let enter = submit.clone();
         let text_bounds = Rc::new(Cell::new(None));
         let measured = text_bounds.clone();
@@ -61,7 +62,9 @@ impl ComposerView {
                 measured.set(Some(field));
             })
             .capture_action(move |action: &Enter, window, cx| {
-                if !action.shift {
+                if guard.read(cx).is_composing() {
+                    cx.stop_propagation();
+                } else if !action.shift {
                     cx.stop_propagation();
                     enter(window, cx);
                 }

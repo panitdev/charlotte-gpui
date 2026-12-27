@@ -1,6 +1,6 @@
 use charlotte_gpui::{
-    Button, ButtonSize as Size, ButtonVariant as Variant, Card, Label, Theme, glass::GlassDemo,
-    theme,
+    Button, ButtonSize as Size, ButtonVariant as Variant, Card, Label, OverlayHost, Theme,
+    glass::GlassDemo, theme,
 };
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, FontWeight, Window, WindowBounds, WindowOptions,
@@ -11,9 +11,22 @@ use gpui::{
 mod settings;
 use settings::Settings;
 
+#[path = "gallery/overlays.rs"]
+mod overlays;
+use overlays::Overlays;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Settings,
+    Components,
+    Overlays,
+}
+
 struct Gallery {
     settings: Entity<Settings>,
-    show_settings: bool,
+    page: Page,
+    host: Entity<OverlayHost>,
+    overlays: Entity<Overlays>,
     glass: Entity<GlassDemo>,
     dark: bool,
     loading: bool,
@@ -55,7 +68,7 @@ impl Render for Gallery {
                 .text_color(t.muted_foreground)
                 .child(title)
         };
-        div()
+        let content = div()
             .id("gallery")
             .size_full()
             .overflow_y_scroll()
@@ -74,20 +87,28 @@ impl Render for Gallery {
                     )
                     .child(
                         row()
-                            .child(
-                                Button::new("page")
-                                    .theme(t)
-                                    .size(Size::Sm)
-                                    .variant(Variant::Ghost)
-                                    .label(if self.show_settings {
-                                        "Components"
-                                    } else {
-                                        "Settings"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_settings = !this.show_settings;
-                                        cx.notify();
-                                    })),
+                            .children(
+                                [
+                                    (Page::Settings, "Settings"),
+                                    (Page::Components, "Components"),
+                                    (Page::Overlays, "Overlays"),
+                                ]
+                                .into_iter()
+                                .map(|(page, label)| {
+                                    Button::new(label)
+                                        .theme(t)
+                                        .size(Size::Sm)
+                                        .variant(if page == self.page {
+                                            Variant::Secondary
+                                        } else {
+                                            Variant::Ghost
+                                        })
+                                        .label(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.page = page;
+                                            cx.notify();
+                                        }))
+                                }),
                             )
                             .child(
                                 Button::new("theme")
@@ -107,6 +128,10 @@ impl Render for Gallery {
                                             Theme::light()
                                         };
                                         palette.apply(cx);
+                                        this.overlays.update(cx, |overlays, cx| {
+                                            overlays.theme = palette;
+                                            cx.notify();
+                                        });
                                         this.settings.update(cx, |settings, cx| {
                                             settings.theme = palette;
                                             cx.notify();
@@ -116,139 +141,148 @@ impl Render for Gallery {
                             ),
                     ),
             )
-            .when_else(
-                self.show_settings,
-                |el| el.child(self.settings.clone()),
-                |el| {
-                    el.child(
-                        Card::new()
-                            .theme(t)
-                            .mt_6()
-                            .child(
-                                Card::header("Button")
-                                    .theme(t)
-                                    .description("Variants and sizes")
-                                    .action(
-                                        Button::new("disabled")
+            .when(self.page == Page::Settings, |el| {
+                el.child(self.settings.clone())
+            })
+            .when(self.page == Page::Overlays, |el| {
+                el.child(self.overlays.clone())
+            })
+            .when(self.page == Page::Components, |el| {
+                el.child(
+                    Card::new()
+                        .theme(t)
+                        .mt_6()
+                        .child(
+                            Card::header("Button")
+                                .theme(t)
+                                .description("Variants and sizes")
+                                .action(
+                                    Button::new("disabled")
+                                        .theme(t)
+                                        .disabled(true)
+                                        .size(Size::Sm)
+                                        .label("Disabled"),
+                                ),
+                        )
+                        .child(
+                            Card::content()
+                                .flex()
+                                .flex_col()
+                                .gap_4()
+                                .child(row().children(variants.into_iter().enumerate().map(
+                                    |(i, (name, variant))| {
+                                        Button::new(("variant", i))
                                             .theme(t)
-                                            .disabled(true)
-                                            .size(Size::Sm)
-                                            .label("Disabled"),
-                                    ),
-                            )
-                            .child(
-                                Card::content()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_4()
-                                    .child(row().children(variants.into_iter().enumerate().map(
-                                        |(i, (name, variant))| {
-                                            Button::new(("variant", i))
-                                                .theme(t)
-                                                .variant(variant)
-                                                .label(name)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.last = name;
-                                                    cx.notify();
-                                                }))
-                                        },
-                                    )))
-                                    .child(row().children(sizes.into_iter().enumerate().map(
-                                        |(i, (name, size))| {
-                                            let button = Button::new(("size", i))
-                                                .theme(t)
-                                                .size(size)
-                                                .variant(Variant::Secondary)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.last = name;
-                                                    cx.notify();
-                                                }));
-                                            if i < 4 {
-                                                button.label(name)
-                                            } else {
-                                                button.icon("＋").aria_label(name)
-                                            }
-                                        },
-                                    )))
-                                    .child(
-                                        Button::new("motion")
-                                            .theme(t)
-                                            .variant(Variant::Outline)
-                                            .full_width(true)
-                                            .label(if self.reduce_motion {
-                                                "Enable motion"
-                                            } else {
-                                                "Reduce motion"
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.reduce_motion = !this.reduce_motion;
-                                                cx.set_reduce_motion(this.reduce_motion);
+                                            .variant(variant)
+                                            .label(name)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.last = name;
                                                 cx.notify();
-                                            })),
-                                    ),
-                            )
-                            .child(
-                                Card::divided_footer(t)
-                                    .flex_wrap()
-                                    .gap_3()
-                                    .child(
-                                        Label::new("deployment-label")
-                                            .for_control(&self.submit)
-                                            .disabled(self.loading)
-                                            .child("Production"),
-                                    )
-                                    .child(
-                                        Button::new("deploy")
+                                            }))
+                                    },
+                                )))
+                                .child(row().children(sizes.into_iter().enumerate().map(
+                                    |(i, (name, size))| {
+                                        let button = Button::new(("size", i))
                                             .theme(t)
-                                            .track_focus(&self.submit)
-                                            .label("Deploy")
-                                            .loading(self.loading)
-                                            .loading_text("Deploying…")
-                                            .animate_width(true)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.loading = true;
-                                                this.last = "Deploy";
+                                            .size(size)
+                                            .variant(Variant::Secondary)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.last = name;
                                                 cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("reset")
-                                            .theme(t)
-                                            .variant(Variant::Ghost)
-                                            .label("Reset")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.loading = false;
-                                                this.last = "—";
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .ml_auto()
-                                            .text_sm()
-                                            .text_color(t.muted_foreground)
-                                            .child(format!("Last action   {}", self.last)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .mt_6()
-                            .mb_3()
-                            .child(section("Liquid Glass · light surface")),
-                    )
-                    .child(
-                        div()
-                            .bg(Theme::light().card)
-                            .text_color(Theme::light().card_foreground)
-                            .rounded(px(theme::RADIUS_XL))
-                            .border_1()
-                            .border_color(Theme::light().border)
-                            .p_6()
-                            .child(self.glass.clone()),
-                    )
-                },
-            )
+                                            }));
+                                        if i < 4 {
+                                            button.label(name)
+                                        } else {
+                                            button.icon("＋").aria_label(name)
+                                        }
+                                    },
+                                )))
+                                .child(
+                                    Button::new("motion")
+                                        .theme(t)
+                                        .variant(Variant::Outline)
+                                        .full_width(true)
+                                        .label(if self.reduce_motion {
+                                            "Enable motion"
+                                        } else {
+                                            "Reduce motion"
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.reduce_motion = !this.reduce_motion;
+                                            cx.set_reduce_motion(this.reduce_motion);
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(
+                            Card::divided_footer(t)
+                                .flex_wrap()
+                                .gap_3()
+                                .child(
+                                    Label::new("deployment-label")
+                                        .for_control(&self.submit)
+                                        .disabled(self.loading)
+                                        .child("Production"),
+                                )
+                                .child(
+                                    Button::new("deploy")
+                                        .theme(t)
+                                        .track_focus(&self.submit)
+                                        .label("Deploy")
+                                        .loading(self.loading)
+                                        .loading_text("Deploying…")
+                                        .animate_width(true)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.loading = true;
+                                            this.last = "Deploy";
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("reset")
+                                        .theme(t)
+                                        .variant(Variant::Ghost)
+                                        .label("Reset")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.loading = false;
+                                            this.last = "—";
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .ml_auto()
+                                        .text_sm()
+                                        .text_color(t.muted_foreground)
+                                        .child(format!("Last action   {}", self.last)),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .mt_6()
+                        .mb_3()
+                        .child(section("Liquid Glass · light surface")),
+                )
+                .child(
+                    div()
+                        .bg(Theme::light().card)
+                        .text_color(Theme::light().card_foreground)
+                        .rounded(px(theme::RADIUS_XL))
+                        .border_1()
+                        .border_color(Theme::light().border)
+                        .p_6()
+                        .child(self.glass.clone()),
+                )
+            });
+        div()
+            .relative()
+            .size_full()
+            .font(theme::sans())
+            .text_color(t.foreground)
+            .child(content)
+            .child(self.host.clone())
     }
 }
 
@@ -272,9 +306,12 @@ fn main() {
             },
             |window, cx| {
                 window.set_window_title("Charlotte Gallery");
+                let (host, stack) = OverlayHost::new(window, cx);
                 let view = cx.new(|cx| Gallery {
                     settings: cx.new(|cx| Settings::new(window, cx)),
-                    show_settings: true,
+                    page: Page::Settings,
+                    host,
+                    overlays: cx.new(|cx| Overlays::new(stack, window, cx)),
                     glass: cx.new(GlassDemo::new),
                     dark: false,
                     loading: false,

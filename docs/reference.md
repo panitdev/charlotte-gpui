@@ -62,3 +62,17 @@ bun - < ../charlotte-gpui/docs/reference/render.jsx
 - 수평 이동 3px 미만은 탭이다. 한 번이라도 3px에 도달하면 드래그로 처리하며 놓을 때 손잡이 시작 좌표가 중점(10.5 또는 8)을 **넘어야** 켜진다. 후속 클릭은 무시하고 취소하면 원래 값으로 돌아간다. 끝을 넘는 이동량은 25%만 반영한다.
 - 원본 렌즈는 1.45배로 커진다. 축소를 시작하기까지 드래그 해제 90ms, 탭 200ms, 키보드 220ms, 외부 변경 240ms를 둔다. Button은 각 변에서 5px 커지며 밖에서 놓으면 취소한다. 링크에는 렌즈가 없다. 모션 줄이기에서는 양쪽 모두 렌즈를 생략한다.
 - 원본은 CSS 배경 필터와 그림자를 사용한다. 네이티브에서는 같은 입력 결과와 히트 영역을 유지하고 줄무늬, 색 경계, 설정 화면에서 느린 이동과 급반전, 복귀를 각각 비교한다. ToggleList 40행과 별개로 정지 100개 및 그중 1개 드래그의 효과 켬/끔 p95를 기록한다. 60Hz 목표는 16.7ms이며 정지 후 프레임 요청도 확인한다.
+
+## 3단계 갤러리
+
+`cargo run --example gallery`로 실행하고 **Overlays**를 연다. 한 창에 `OverlayHost::new(window, cx)`로 호스트와 스택을 만든다. [갤러리](../examples/gallery.rs)처럼 스크롤 영역과 호스트를 같은 부모 아래에 두고 호스트를 마지막에 그린다. 키보드 순환에는 `charlotte_gpui::init`과 `Root`가 필요하다.
+
+| 원본 | [Agent runs 예제](../examples/gallery/overlays.rs) | 자동 검사 | 남은 차이 |
+| --- | --- | --- | --- |
+| DropdownMenu / Default | Actions에서 Delete run 실행 | 팝업 위치, 방향키 순환, 비활성 항목 건너뛰기 | 단일 단계 명령만 지원. 하위 메뉴, 체크·라디오 그룹, 트리거 폭 애니메이션 미지원 |
+| Select / Controlled, AlongsideInput | Add run의 Status에서 값을 변경 | 문자 검색과 시간 만료, 값 식별 | 그룹과 전용 스크롤 버튼 미지원. 긴 목록은 키보드와 휠로 이동 |
+| Dialog / FormDialog | Add run에서 Agent를 입력하고 창 크기 변경 | 639px 하단 패널, 640px 중앙 모달, 외부 클릭 정책 | 하단 패널 드래그와 전환 애니메이션 미지원 |
+| AlertDialog / Destructive | Delete run 확인 창에서 취소 또는 삭제 | 외부 클릭 차단 정책 | 확인 전에 비동기 완료를 기다리는 기능 미지원 |
+| Table / SortAndSelect, EmptyAndLoading | Agent와 Tokens 정렬, 행 선택, Loading 전환, 전체 삭제 시 빈 상태 | 정렬 방향, 밀도별 높이, 삭제 후 포커스 대상 | 예제는 비용 열을 생략하고 로딩은 정적인 형태로 표시. 대량 행 가상화 미적용 |
+
+Linux X11 가상 창(Xvfb, SwiftShader)에서 확인했다. Select를 연 채 Tab을 누른 뒤 문자 검색과 Enter로 Done을 선택했다. 너비를 639px와 640px로 바꿔도 입력값과 선택값이 유지됐다. Escape를 두 번 누르면 Select와 Dialog가 순서대로 닫혔다. 삭제 확인 창의 바깥 클릭은 무시됐고, 첫 행을 삭제한 직후 Enter로 다음 행 메뉴를 다시 열었다. 실제 Wayland 세션, 한글 IME, 보조 기술과 대량 행 성능은 확인하지 않았다.

@@ -4,6 +4,7 @@ use gpui::{
     AnyElement, App, Bounds, Context, Entity, FocusHandle, KeyDownEvent, Pixels, Render, Size,
     WeakEntity, Window, WindowId, div, point, prelude::*, px, size,
 };
+use gpui_component::FocusTrapElement;
 use std::rc::Rc;
 
 /// Place below when possible, otherwise use the larger side and limit scrolling
@@ -48,11 +49,10 @@ struct Layer {
 impl RenderOnce for Layer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let child = (self.content)(&self.focus, window, cx);
+        let focus = self.focus.clone();
         div()
-            .id(("charlotte-overlay", self.id))
             .absolute()
             .inset_0()
-            .track_focus(&self.focus)
             .capture_key_down(move |event, window, cx| {
                 if !self.stack.is_top(&self.focus, cx) {
                     return;
@@ -68,6 +68,7 @@ impl RenderOnce for Layer {
                 }
             })
             .child(child)
+            .focus_trap(("charlotte-overlay", self.id), &focus)
     }
 }
 

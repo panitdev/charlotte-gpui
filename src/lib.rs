@@ -8,8 +8,8 @@ pub mod text;
 pub mod theme;
 
 pub use components::{
-    Button, ButtonSize, ButtonVariant, Card, CardHeader, CheckState, Checkbox, DropdownMenu, Input,
-    Label, Select, Switch, Textarea, ToggleSize,
+    AlertDialog, Button, ButtonSize, ButtonVariant, Card, CardHeader, CheckState, Checkbox, Dialog,
+    DropdownMenu, Input, Label, Select, Switch, Textarea, ToggleSize,
 };
 pub use overlay::{OverlayHost, OverlayStack};
 pub use text::{TextEvent, TextState};

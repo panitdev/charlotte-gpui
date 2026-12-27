@@ -2,9 +2,14 @@
 name = "charlotte-gpui"
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/panitdev/charlotte-gpui"
 description = "Charlotte components for GPUI desktop applications"
 readme = "README.md"
-include = ["/src/**", "/examples/**", "/README.md", "/Cargo.toml", "/Cargo.lock"]
+include = ["/src/**", "/examples/**", "/README.md", "/LICENSE-MIT", "/LICENSE-APACHE", "/Cargo.toml", "/Cargo.lock"]
+
+[package.metadata.docs.rs]
+features = ["labs"]
 
 [features]
 default = []

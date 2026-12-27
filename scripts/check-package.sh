@@ -14,7 +14,8 @@ fi
 cargo package --locked --no-verify "$@"
 version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
 mkdir -p "$tmp/library" "$tmp/src"
-tar -xzf "$CARGO_TARGET_DIR/package/charlotte-gpui-$version.crate" -C "$tmp/library" --strip-components=1
+# Use extraction time so the shared target cannot reuse an older local crate.
+tar -xmzf "$CARGO_TARGET_DIR/package/charlotte-gpui-$version.crate" -C "$tmp/library" --strip-components=1
 for license in LICENSE-MIT LICENSE-APACHE; do
     cmp "$license" "$tmp/library/$license"
 done

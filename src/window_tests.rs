@@ -1,5 +1,7 @@
 //! Run with xvfb-run -a cargo test --lib --all-features window_tests -- --ignored --test-threads=1
 use super::*;
+#[cfg(feature = "labs")]
+use gpui::Focusable;
 use gpui::{AnyElement, App, Context, Window, WindowOptions, div, prelude::*};
 #[cfg(feature = "labs")]
 use labs::*;
@@ -371,6 +373,32 @@ fn escape_then_enter_cannot_save() {
             key(w, cx, "escape");
             key(w, cx, "enter");
             assert!(!saved.get());
+        },
+    );
+}
+
+#[cfg(feature = "labs")]
+#[test]
+#[ignore = "requires a Linux display"]
+fn sending_before_composer_locks_enter() {
+    mount(
+        |w, cx| {
+            let draft = cx.new(|cx| TextState::textarea().default_value("draft").build(w, cx));
+            (
+                draft.clone(),
+                Box::new(move |_, _| {
+                    AgentChat::new("chat", Theme::light())
+                        .sending(true)
+                        .composer(&draft, |_, _, _| panic!("sent"))
+                        .into_any_element()
+                }),
+            )
+        },
+        |w, cx, draft| {
+            draft.focus_handle(cx).focus(w, cx);
+            draw(w, cx);
+            key(w, cx, "enter");
+            assert_eq!(draft.read(cx).value(cx).as_ref(), "draft");
         },
     );
 }

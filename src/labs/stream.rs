@@ -1805,8 +1805,6 @@ type SendMessage = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 struct Composer {
     draft: Entity<TextState>,
     send: SendMessage,
-    stop: Option<Button>,
-    sending: bool,
 }
 
 /// A bounded, bottom-following chat log. IDs must be unique across prompts and
@@ -1819,6 +1817,8 @@ pub struct AgentChat {
     rows: Vec<(ElementId, bool)>,
     children: Vec<ChatBody>,
     composer: Option<Composer>,
+    stop: Option<Button>,
+    sending: bool,
     height: f32,
 }
 
@@ -1830,6 +1830,8 @@ impl AgentChat {
             rows: vec![],
             children: vec![],
             composer: None,
+            stop: None,
+            sending: false,
             height: 480.,
         }
     }
@@ -1872,30 +1874,25 @@ impl AgentChat {
         self.composer = Some(Composer {
             draft: draft.clone(),
             send: Rc::new(send),
-            stop: None,
-            sending: false,
         });
         self
     }
-    /// Call after composer. Stopping and enqueueing remain independent.
+    /// Stopping and enqueueing remain independent.
     pub fn on_stop(mut self, stop: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        if let Some(c) = &mut self.composer {
-            c.stop = Some(
-                Button::new("stop")
-                    .label("□")
-                    .aria_label("Stop")
-                    .size(ButtonSize::IconSm)
-                    .theme(self.theme)
-                    .variant(ButtonVariant::Outline)
-                    .on_click(move |_, w, cx| stop(w, cx)),
-            );
-        }
+        self.stop = Some(
+            Button::new("stop")
+                .label("□")
+                .aria_label("Stop")
+                .size(ButtonSize::IconSm)
+                .theme(self.theme)
+                .variant(ButtonVariant::Outline)
+                .on_click(move |_, w, cx| stop(w, cx)),
+        );
         self
     }
+    /// Lock both click and Enter submission independently of builder order.
     pub fn sending(mut self, sending: bool) -> Self {
-        if let Some(c) = &mut self.composer {
-            c.sending = sending;
-        }
+        self.sending = sending;
         self
     }
 }
@@ -2148,13 +2145,9 @@ impl RenderOnce for AgentChat {
             });
         }
         panel = panel.child(viewport);
-        if let Some(Composer {
-            draft,
-            send,
-            stop,
-            sending,
-        }) = self.composer
-        {
+        if let Some(Composer { draft, send }) = self.composer {
+            let sending = self.sending;
+            let stop = self.stop;
             let disabled = sending || draft.read(cx).value(cx).trim().is_empty();
             let editor_draft = draft.clone();
             let measure = state.clone();

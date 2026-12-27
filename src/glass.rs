@@ -234,6 +234,7 @@ struct Lens {
     width: f32,
     height: f32,
     mix: f32,
+    button_glass: bool,
 }
 
 impl Lens {
@@ -243,10 +244,14 @@ impl Lens {
 
     fn sized(state: &Motion, button: Option<(f32, f32)>) -> Self {
         let bloom = state.bloom.value.max(0.);
+        // Checkbox shares the pill renderer but keeps its compact 5px lens.
+        // The smallest Charlotte button is 32px high (30px inside its border).
+        let button_glass = button.is_some_and(|(_, height)| height >= 30.);
+        let growth = if button_glass { 14. } else { 10. };
         let (w, h, center) = if let Some((width, height)) = button {
             (
-                width + 10. * bloom,
-                height + 10. * bloom,
+                width + growth * bloom,
+                height + growth * bloom,
                 (width / 2., height / 2.),
             )
         } else {
@@ -260,6 +265,7 @@ impl Lens {
             width: w * sx / sy.sqrt(),
             height: h * sy / sx.sqrt(),
             mix: bloom.min(1.),
+            button_glass,
         }
     }
 
@@ -282,14 +288,33 @@ impl Lens {
         // Trace back towards the centre. A cubic displacement leaves the
         // middle sharp and magnifies the track boundary near either cap.
         let curvature = (distance / radius).min(1.);
-        let bend = 0.29 * curvature * curvature * self.mix;
+        // Leave a translucent lip outside a solid fill. A strong inward
+        // displacement otherwise extends the same flat color to the very edge.
+        let strength = if self.button_glass { 0.17 } else { 0.29 };
+        let bend = strength * curvature * curvature * self.mix;
         let sample_x = self.center.0 + x - bend * nx;
         let sample_y = self.center.1 + y - bend * ny;
         // Highlights follow the stretched capsule, with a weaker lower rim.
         let light = ((-0.55 * nx - 0.84 * ny) / radius).clamp(-1., 1.);
         let rim = (1.4 - inset).clamp(0., 1.);
-        let gleam = 0.04 + light.max(0.).powi(3) * 0.32 + rim * (0.57 + light * 0.25);
-        let shade = 1. - 0.16 * curvature.powi(3);
+        let (gleam, shade) = if self.button_glass {
+            // Broad upper reflection, narrow inner glint and a lower bevel.
+            // Use the capsule normal so the highlight follows the moving lens
+            // and remains constant along the flat part of each scanline.
+            let upper = (-ny / radius).max(0.);
+            let lower = (ny / radius).max(0.);
+            let bevel = (1. - (inset - 2.7).abs() / 1.25).max(0.);
+            let reflection = 0.04 + 0.36 * upper.powi(2) + 0.21 * light.max(0.).powi(3);
+            (
+                reflection + rim * 0.7 + bevel * (0.19 + 0.25 * upper),
+                1. - 0.22 * curvature.powi(3) - 0.17 * lower.powi(2),
+            )
+        } else {
+            (
+                0.04 + light.max(0.).powi(3) * 0.32 + rim * (0.57 + light * 0.25),
+                1. - 0.16 * curvature.powi(3),
+            )
+        };
         let glint = gleam.min(1.);
         let alpha = 255. * self.mix * coverage;
         if let Some(color) = tint {
@@ -380,14 +405,27 @@ impl Lens {
         if solid.is_none() && self.mix == 0. {
             return;
         }
-        window.paint_drop_shadows(
-            thumb,
-            corners.into(),
-            &[
-                BoxShadow::new(px(0.), px(0.75 + self.mix), rgb(0).opacity(0.2).into())
-                    .blur_radius(px(1.25 + self.mix * 3.)),
-            ],
-        );
+        if self.button_glass {
+            window.paint_drop_shadows(
+                thumb,
+                corners.into(),
+                &[
+                    BoxShadow::new(px(0.), px(3.5), rgb(0).opacity(0.22 * self.mix).into())
+                        .blur_radius(px(8.)),
+                    BoxShadow::new(px(0.), px(0.75), rgb(0).opacity(0.18 * self.mix).into())
+                        .blur_radius(px(1.5)),
+                ],
+            );
+        } else {
+            window.paint_drop_shadows(
+                thumb,
+                corners.into(),
+                &[
+                    BoxShadow::new(px(0.), px(0.75 + self.mix), rgb(0).opacity(0.2).into())
+                        .blur_radius(px(1.25 + self.mix * 3.)),
+                ],
+            );
+        }
         if self.mix > 0. {
             let image = self.rasterize(surface, tint, window.scale_factor());
             let image = Arc::new(RenderImage::new([Frame::new(image)]));
@@ -734,6 +772,27 @@ mod tests {
     }
 
     #[test]
+    fn button_highlight_is_distinct_from_the_label_area() {
+        let mut motion = Motion::default();
+        motion.bloom.set(1.);
+        let lens = Lens::new(&motion, true);
+        assert_eq!((lens.width, lens.height), (130., 54.));
+        let surface = Surface {
+            dimensions: BUTTON,
+            gray: 23,
+            stripes: false,
+        };
+        let sample = |y| lens.pixel(surface, Some(rgb(0x171717)), 0., y, 2.);
+        assert!(sample(0.)[0] < 40);
+        assert!(sample(-20.)[0] > sample(0.)[0] + 45);
+        assert!(sample(-20.)[0] > sample(20.)[0]);
+        assert!(sample(25.)[3] < 255);
+        let checkbox = Lens::sized(&motion, Some((20., 20.)));
+        assert_eq!(checkbox.height, 30.);
+        assert!(!checkbox.button_glass);
+    }
+
+    #[test]
     fn solid_button_scanlines_match_per_pixel_rendering() {
         let surface = Surface {
             dimensions: BUTTON,
@@ -746,6 +805,7 @@ mod tests {
             width: 132.,
             height: 50.,
             mix: 0.9,
+            button_glass: true,
         };
         let image = lens.rasterize(surface, tint, 2.);
         for (i, j, pixel) in image.enumerate_pixels() {
@@ -767,6 +827,7 @@ mod tests {
             width: 36.,
             height: 24.,
             mix: 1.,
+            button_glass: false,
         };
         assert_eq!(lens.pixel(surface, None, 17., 10., 1.)[3], 0);
         assert!(lens.pixel(surface, None, 0., 0., 1.)[0] > 220);

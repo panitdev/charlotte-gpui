@@ -3,6 +3,8 @@ name = "charlotte-gpui"
 version = "0.1.0"
 edition = "2024"
 description = "Charlotte components for GPUI desktop applications"
+readme = "README.md"
+include = ["/src/**", "/examples/**", "/README.md", "/Cargo.toml", "/Cargo.lock"]
 
 [features]
 default = []

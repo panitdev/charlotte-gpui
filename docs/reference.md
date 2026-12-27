@@ -76,3 +76,21 @@ bun - < ../charlotte-gpui/docs/reference/render.jsx
 | Table / SortAndSelect, EmptyAndLoading | Agent와 Tokens 정렬, 행 선택, Loading 전환, 전체 삭제 시 빈 상태 | 정렬 방향, 밀도별 높이, 삭제 후 포커스 대상 | 예제는 비용 열을 생략하고 로딩은 정적인 형태로 표시. 대량 행 가상화 미적용 |
 
 Linux X11 가상 창(Xvfb, SwiftShader)에서 확인했다. Select를 연 채 Tab을 누른 뒤 문자 검색과 Enter로 Done을 선택했다. 너비를 639px와 640px로 바꿔도 입력값과 선택값이 유지됐다. Escape를 두 번 누르면 Select와 Dialog가 순서대로 닫혔다. 삭제 확인 창의 바깥 클릭은 무시됐고, 첫 행을 삭제한 직후 Enter로 다음 행 메뉴를 다시 열었다. 실제 Wayland 세션, 한글 IME, 보조 기술과 대량 행 성능은 확인하지 않았다.
+
+## 4단계 Labs
+
+`cargo run --locked --example gallery --features labs`로 실행한다. 기본 빌드에는 Labs 탭과 `charlotte_gpui::labs` 모듈이 없다.
+
+| 원본 | 갤러리 위치와 구현 범위 | 자동 검사 및 차이 |
+| --- | --- | --- |
+| ActionRow / Interactive, Disabled | Navigation의 Profile, Contact 및 Flows의 메뉴 행 | 클릭 콜백과 비활성 상태. 아이콘은 시스템 글꼴 기호로 대체 |
+| Collapsible / Controlled, Disabled | Navigation의 About this preview | 열림 반전과 모션 줄이기 검사. 내장 트리거 사용 |
+| Sidebar / Collapsible, Links | Navigation의 Account, Security, Workspace | 숨은 자식의 활성 상태 전파와 유효 경로 복구 검사. 링크는 앱 콜백으로 연결하고 패널 전환은 즉시 반영 |
+| CommandDrawer / Nested | Flows의 Command drawer → Settings → Profile | 중첩 경로와 뒤로 가기 검사. 드래그 닫기와 화면 전환 애니메이션 미지원 |
+| FlowDialog / Default, NonDismissible, Mobile | Flows의 Flow dialog와 Required setup | 이름 편집 후 검토 및 저장. 작은 창에서 하단 정렬. 높이와 불투명도 전환 애니메이션 미지원 |
+| StreamText / Replay | Streaming에서 Stream example로 새 응답 생성 | UTF-8 경계, 스트리밍 속도와 모션 줄이기 검사. 사용자 정의 렌더러 지원 |
+| AgentRun / States, ThinkingControlled, Streaming | Streaming의 Agent run | 도구 상태, 접기, 진행 중인 텍스트 표시. 타임라인과 접기 애니메이션은 생략 |
+| AgentChat / History, Queued, Streaming, JumpToLatest | Streaming의 로컬 대화와 메시지 대기열 | 스크롤 위치 및 읽지 않은 메시지 계산 검사. 승인·인용·재시도 등은 앱의 사용자 정의 행으로 구성 |
+| AmbientBackground / Default, Contained | Ambient의 범위, 디버그, 모션 줄이기 스위치 | 그라데이션 텍스처 5개, 키프레임, 정지·재개 검사. 반투명 카드에 배경 블러 생략 |
+
+Linux Xvfb와 SwiftShader에서 Navigation 및 중첩 Drawer를 열고 필수 FlowDialog의 외부 클릭과 Escape 차단, Tab과 Enter로 검토 화면 진입을 확인했다. 대화 응답을 생성하면서 위로 스크롤한 후 창 폭을 960px에서 720px로 줄였을 때 이전 메시지가 계속 보였다. Ambient에서 960 × 880 창의 연속 60회 렌더 간격 p95는 48.2ms였다. 이 값은 소프트웨어 렌더러에서 측정한 전체 뷰 갱신 간격이며 실제 GPU 시간이나 배경 효과의 추가 비용은 측정하지 않았다.

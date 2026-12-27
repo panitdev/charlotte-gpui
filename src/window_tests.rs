@@ -254,3 +254,86 @@ fn action_row_is_a_tab_stop() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn disabled_menu_command_is_revoked() {
+    mount(
+        |w, cx| {
+            let (host, stack) = OverlayHost::new(w, cx);
+            let trigger = cx.focus_handle().tab_stop(true);
+            let changed = Rc::new(Cell::new(false));
+            let ran = Rc::new(Cell::new(false));
+            (
+                (trigger.clone(), changed.clone(), ran.clone()),
+                Box::new(move |_, _| {
+                    let menu = DropdownMenu::new("actions", stack.clone()).track_focus(&trigger);
+                    let ran = ran.clone();
+                    let menu = if changed.get() {
+                        menu.disabled_item("Delete")
+                    } else {
+                        menu.item("Delete", move |_, _| ran.set(true))
+                    };
+                    div()
+                        .size_full()
+                        .child(menu)
+                        .child(host.clone())
+                        .into_any_element()
+                }),
+            )
+        },
+        |w, cx, (trigger, changed, ran)| {
+            trigger.focus(w, cx);
+            key(w, cx, "down");
+            draw(w, cx);
+            assert!(!trigger.is_focused(w));
+            changed.set(true);
+            draw(w, cx);
+            key(w, cx, "enter");
+            assert!(!ran.get());
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn select_compares_against_live_value() {
+    mount(
+        |w, cx| {
+            let (host, stack) = OverlayHost::new(w, cx);
+            let trigger = cx.focus_handle().tab_stop(true);
+            let value = Rc::new(Cell::new("A"));
+            (
+                (trigger.clone(), value.clone()),
+                Box::new(move |_, _| {
+                    let selection = value.clone();
+                    let select = Select::new("choice", stack.clone())
+                        .track_focus(&trigger)
+                        .option("A", "A")
+                        .option("B", "B")
+                        .value(value.get())
+                        .on_change(move |v, _, _| {
+                            if v == "A" {
+                                selection.set("A")
+                            }
+                        });
+                    div()
+                        .size_full()
+                        .child(select)
+                        .child(host.clone())
+                        .into_any_element()
+                }),
+            )
+        },
+        |w, cx, (trigger, value)| {
+            trigger.focus(w, cx);
+            key(w, cx, "down");
+            draw(w, cx);
+            value.set("B");
+            draw(w, cx);
+            key(w, cx, "home");
+            key(w, cx, "enter");
+            assert_eq!(value.get(), "A");
+        },
+    );
+}

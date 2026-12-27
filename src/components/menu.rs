@@ -218,6 +218,7 @@ impl Navigation {
     fn step(&mut self, entries: &[Entry], backwards: bool) {
         self.query.clear();
         let n = entries.len();
+        self.active = self.active.filter(|&i| i < n);
         let start = self
             .active
             .map_or(0, |i| if backwards { n - i } else { i + 1 });
@@ -257,6 +258,9 @@ struct TriggerState {
     anchor: Bounds<Pixels>,
     value: Option<SharedString>,
     popup_focus: Option<FocusHandle>,
+    // The rendered trigger owns this configuration. A weak link avoids a
+    // cycle and revokes commands when the trigger leaves the tree.
+    current: std::rc::Weak<Trigger>,
 }
 
 struct Trigger {
@@ -282,6 +286,7 @@ impl Trigger {
                 anchor: Bounds::default(),
                 value: default_value,
                 popup_focus: None,
+                current: Default::default(),
             });
         let focus = menu
             .focus
@@ -307,7 +312,9 @@ impl Trigger {
             .is_some_and(|focus| focus.is_focused(window))
     }
 
-    fn wrap(self: Rc<Self>, child: impl IntoElement) -> impl IntoElement {
+    fn wrap(self: Rc<Self>, child: impl IntoElement, cx: &mut App) -> impl IntoElement {
+        self.state
+            .update(cx, |s, _| s.current = Rc::downgrade(&self));
         let state = self.state.clone();
         div()
             .flex()
@@ -353,7 +360,7 @@ impl Trigger {
             scroll.scroll_to_item(i);
         }
         let popup = Rc::new(Popup {
-            trigger: self.clone(),
+            state: self.state.clone(),
             nav: cx.new(|_| nav),
             scroll,
         });
@@ -399,7 +406,7 @@ impl RenderOnce for DropdownMenu {
                 })
             })
             .on_click(move |_, window, cx| click.open(false, window, cx));
-        trigger.wrap(button)
+        trigger.wrap(button, cx)
     }
 }
 
@@ -466,21 +473,33 @@ impl RenderOnce for Select {
                 .cursor_pointer()
                 .on_click(move |_, window, cx| click.open(false, window, cx))
             });
-        trigger.wrap(button)
+        trigger.wrap(button, cx)
     }
 }
 
 struct Popup {
-    trigger: Rc<Trigger>,
+    state: Entity<TriggerState>,
     nav: Entity<Navigation>,
     scroll: ScrollHandle,
 }
 
 impl Popup {
     fn activate(&self, i: usize, window: &mut Window, cx: &mut App) {
-        let trigger = &self.trigger;
-        let entry = &trigger.menu.entries[i];
-        if entry.disabled {
+        let state = self.state.read(cx);
+        let Some(trigger) = state.current.upgrade() else {
+            return;
+        };
+        let Some(entry) = trigger.menu.entries.get(i) else {
+            return;
+        };
+        if trigger.menu.disabled
+            || entry.disabled
+            || !trigger.focus.is_rendered(window)
+            || !state
+                .popup_focus
+                .as_ref()
+                .is_some_and(|f| trigger.menu.stack.is_top(f, cx))
+        {
             return;
         }
         trigger.menu.stack.close(window, cx);
@@ -508,7 +527,10 @@ impl Popup {
             return;
         }
         let key = stroke.key.as_str();
-        let entries = &self.trigger.menu.entries;
+        let Some(trigger) = self.state.read(cx).current.upgrade() else {
+            return;
+        };
+        let entries = &trigger.menu.entries;
         match key {
             "enter" | "space" => {
                 if !event.is_held
@@ -542,10 +564,22 @@ impl Popup {
     }
 
     fn render(self: &Rc<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
-        let menu = &self.trigger.menu;
-        let select = self.trigger.select;
+        let Some(trigger) = self.state.read(cx).current.upgrade() else {
+            return div().into_any_element();
+        };
+        let menu = &trigger.menu;
+        self.nav.update(cx, |nav, _| {
+            if nav
+                .active
+                .is_some_and(|i| menu.entries.get(i).is_none_or(|e| e.disabled))
+            {
+                nav.active = None;
+                nav.query.clear();
+            }
+        });
+        let select = trigger.select;
         let t = menu.theme;
-        let anchor = self.trigger.state.read(cx).anchor;
+        let anchor = trigger.state.read(cx).anchor;
         let bounds = place_popup(
             anchor,
             size(
@@ -558,7 +592,7 @@ impl Popup {
         let rows = menu.entries.iter().enumerate().map(|(i, entry)| {
             let click = self.clone();
             let hover = self.nav.clone();
-            let selected = entry.matches(self.trigger.selected.as_ref());
+            let selected = entry.matches(trigger.selected.as_ref());
             div()
                 .id(i)
                 .role(if select {

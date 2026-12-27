@@ -5,7 +5,7 @@ from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 
 
-def baseline(path, revision="2da2f81"):
+def baseline(path, revision="1e8ba15"):
     return check_output(["git", "show", f"{revision}:{path}"], text=True)
 
 
@@ -16,8 +16,8 @@ motion = source[source.index("const TRACK"):source.index("    fn paint(")]
 raster = source[source.index("            let w = (self.width"):source.index("            let image = Arc")]
 control = source[source.index("        let lens = Lens::new"):source.index("        let (w, h) = surface.dimensions")]
 if "--phase1" in sys.argv:
-    source = baseline("src/glass.rs", "4fc9444")
-    spring = baseline("src/motion.rs", "4fc9444").split("#[cfg(test)]")[0]
+    source = baseline("src/glass.rs", "7fd66a6")
+    spring = baseline("src/motion.rs", "7fd66a6").split("#[cfg(test)]")[0]
     # Only skip the window-dependent paint wrapper. Keep rasterize intact.
     motion = (spring[spring.index("pub const DEFAULT_EASE"):] +
               source[source.index("const TRACK"):source.index("    /// The host owns")] +

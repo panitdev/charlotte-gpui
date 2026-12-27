@@ -6,14 +6,15 @@
 
 ## 1. 공개 전 결정
 
-- [ ] 권리자가 GPUI 코드와 이식한 Charlotte 원본의 재배포 조건을 확정한다. 필요한 저작권 고지와 라이선스 본문을 정리한다. 확정 전에는 저장소 공개와 레지스트리 업로드를 보류한다.
-- [ ] 관리자가 공개 저장소 URL과 crates.io 게시 계정을 정한다. 현재 Git 원격이 설정되어 있지 않다. 이름 `charlotte-gpui`의 사용 가능 여부와 계정 권한을 확인한다. 이름 충돌 시 패키지명, 검사 스크립트, 소비 예제를 함께 갱신한다.
+- [x] Charlotte GPUI 포트는 `MIT OR Apache-2.0`으로 제공한다. 원본 React 저장소의 라이선스는 변경하지 않는다.
+- [x] 공개 저장소는 [panitdev/charlotte-gpui](https://github.com/panitdev/charlotte-gpui)로 정했다.
+- [ ] 게시 직전에 crates.io 이름과 게시 계정의 권한을 확인한다.
 
 ## 2. 배포 후보 커밋
 
-- [ ] Cargo.toml에 확정한 `license` 또는 `license-file`, `repository`를 반영한다. 라이선스와 고지 파일을 `include`와 scripts/check-package.sh의 허용 목록 양쪽에 추가한다. 아카이브에서 필수 파일이 빠져도 검사가 실패하도록 한다.
-- [ ] README 첫 설치 예제를 아래 레지스트리 의존성으로 바꾸고 로컬 개발 방법은 별도로 둔다. Linux에서 확인한 범위와 GPUI 버전을 기재한다. README의 라이선스 미확정 문구를 갱신한다.
-- [ ] docs.rs에서 Labs도 찾아볼 수 있도록 [문서 빌드 설정](https://docs.rs/about/metadata)에 `features = ["labs"]`를 지정한다. 기본 설치 설정은 유지한다.
+- [x] Cargo.toml에 라이선스, 저장소, 두 라이선스 파일을 지정하고 패키지 검사에서 원문과 비교한다.
+- [x] README에 레지스트리 설치, 로컬 개발 방법, Linux 검증 범위와 GPUI 버전을 명시한다.
+- [x] docs.rs에서 Labs도 찾아볼 수 있도록 [문서 빌드 설정](https://docs.rs/about/metadata)에 `features = ["labs"]`를 지정한다. 기본 설치 설정은 유지한다.
 - [ ] 변경 기록에 기본 API, Labs 활성화 방법, 알려진 차이와 검증 환경을 남긴다. 후보 커밋의 SHA를 기록한다.
 
 ```toml

@@ -190,7 +190,18 @@ impl OverlayStack {
         }
         let _ = self.host.update(cx, |host, cx| {
             if let Some(layer) = host.layers.pop() {
-                window.focus(target.unwrap_or(&layer.restore), cx);
+                let target = target.unwrap_or(&layer.restore);
+                let exposed = host.layers.last().map(|l| &l.focus);
+                if target.is_rendered(window)
+                    && !layer.focus.contains(target, window)
+                    && exposed.is_none_or(|parent| parent.contains(target, window))
+                {
+                    target.focus(window, cx);
+                } else if let Some(parent) = exposed {
+                    parent.focus(window, cx);
+                } else {
+                    window.blur(cx);
+                }
                 cx.notify();
             }
         });

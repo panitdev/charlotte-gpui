@@ -210,6 +210,7 @@ impl ActionRow {
         self.disabled = value;
         self
     }
+    /// Supply a persistent handle. Enabled controls register it as a tab stop.
     pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());
         self
@@ -239,7 +240,9 @@ impl RenderOnce for ActionRow {
         let state = window.use_keyed_state(id.clone(), cx, |_, _| Highlight::default());
         let focus = self.focus.unwrap_or_else(|| {
             window
-                .use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
+                .use_keyed_state((id.clone(), "focus"), cx, |_, cx| {
+                    cx.focus_handle().tab_stop(true)
+                })
                 .read(cx)
                 .clone()
         });
@@ -314,13 +317,18 @@ impl RenderOnce for ActionRow {
                 )
             });
         if self.disabled {
-            return row.opacity(0.5).cursor_not_allowed();
+            return row
+                .when(focus.is_focused(window), |r| {
+                    r.track_focus(&focus.tab_stop(false))
+                })
+                .opacity(0.5)
+                .cursor_not_allowed();
         }
         let down = state.clone();
         let up = state.clone();
         let outside = state.clone();
         row.tab_index(0)
-            .track_focus(&focus)
+            .track_focus(&focus.tab_stop(true))
             .cursor_pointer()
             .bg(Hsla {
                 a: hover.a * amount,

@@ -186,6 +186,7 @@ impl Button {
         self.reduced_motion = reduced;
         self
     }
+    /// Supply a persistent handle. Enabled controls register it as a tab stop.
     pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());
         self
@@ -479,7 +480,13 @@ impl RenderOnce for Button {
             _ => root,
         };
         if !enabled {
-            return root.opacity(0.5).cursor_not_allowed();
+            // Keep the dispatch path until Tab leaves a newly disabled control.
+            return root
+                .when_some(self.focus.filter(|f| f.is_focused(window)), |el, f| {
+                    el.track_focus(&f.tab_stop(false))
+                })
+                .opacity(0.5)
+                .cursor_not_allowed();
         }
 
         let hover_state = state.clone();
@@ -489,7 +496,9 @@ impl RenderOnce for Button {
         // GPUI turns a matching unmodified Enter/Space release into one click.
         // Neither key-down repeats nor the lens pointer handlers run the action.
         root.tab_index(0)
-            .when_some(self.focus, |el, focus| el.track_focus(&focus))
+            .when_some(self.focus, |el, focus| {
+                el.track_focus(&focus.tab_stop(true))
+            })
             .cursor_pointer()
             .focus_visible(move |style| {
                 style.shadow(vec![

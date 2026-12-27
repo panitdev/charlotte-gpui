@@ -192,6 +192,7 @@ impl<V: Copy + From<bool> + Into<CheckState> + 'static> Toggle<V> {
         self.aria_label = Some(label.into());
         self
     }
+    /// Supply a persistent handle. Enabled controls register it as a tab stop.
     pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());
         self
@@ -450,7 +451,13 @@ impl<V: Copy + From<bool> + Into<CheckState> + 'static> RenderOnce for Toggle<V>
             .child(control)
             .children(self.label);
         if self.disabled {
-            return row.opacity(0.5).cursor_not_allowed();
+            // Keep the dispatch path until Tab leaves a newly disabled control.
+            return row
+                .when_some(self.focus.filter(|f| f.is_focused(window)), |el, f| {
+                    el.track_focus(&f.tab_stop(false))
+                })
+                .opacity(0.5)
+                .cursor_not_allowed();
         }
 
         // Switch releases own the decision, including releases beyond the
@@ -482,7 +489,9 @@ impl<V: Copy + From<bool> + Into<CheckState> + 'static> RenderOnce for Toggle<V>
         let up = activate.clone();
         let outside = activate.clone();
         row.tab_index(0)
-            .when_some(self.focus, |el, focus| el.track_focus(&focus))
+            .when_some(self.focus, |el, focus| {
+                el.track_focus(&focus.tab_stop(true))
+            })
             .cursor_pointer()
             .focus_visible(|style| style.shadow(vec![theme.focus_ring(self.invalid)]))
             .on_mouse_down(MouseButton::Left, move |event, _, cx| {

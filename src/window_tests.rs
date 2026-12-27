@@ -139,3 +139,118 @@ fn sibling_steps_toggle_independently() {
         },
     );
 }
+fn mount<S: 'static>(
+    setup: impl FnOnce(&mut Window, &mut App) -> (S, Paint) + 'static,
+    check: impl FnOnce(&mut Window, &mut App, &S) + 'static,
+) {
+    let state = Rc::new(std::cell::OnceCell::new());
+    let read = state.clone();
+    run(
+        move |w, cx| {
+            let (s, paint) = setup(w, cx);
+            state.set(s).ok().unwrap();
+            paint
+        },
+        move |w, cx| check(w, cx, read.get().unwrap()),
+    );
+}
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn removed_select_falls_back_to_dialog() {
+    mount(
+        |w, cx| {
+            let (host, stack) = OverlayHost::new(w, cx);
+            let select = cx.focus_handle().tab_stop(true);
+            let shown = Rc::new(Cell::new(true));
+            let state = (stack.clone(), select.clone(), shown.clone());
+            let owner = stack.clone();
+            Dialog::new("Edit")
+                .body(move |_, _| {
+                    div().when(shown.get(), |d| {
+                        d.child(
+                            Select::new("choice", owner.clone())
+                                .track_focus(&select)
+                                .option("a", "A"),
+                        )
+                    })
+                })
+                .open(&stack, cx.focus_handle(), w, cx);
+            (
+                (state, w.focused(cx).unwrap()),
+                Box::new(move |_, _| div().size_full().child(host.clone()).into_any_element()),
+            )
+        },
+        |w, cx, ((stack, select, shown), layer)| {
+            select.focus(w, cx);
+            key(w, cx, "down");
+            draw(w, cx);
+            assert!(!stack.is_top(layer, cx));
+            shown.set(false);
+            draw(w, cx);
+            assert!(!select.is_rendered(w));
+            key(w, cx, "escape");
+            draw(w, cx);
+            assert!(stack.is_top(layer, cx));
+            key(w, cx, "escape");
+            assert!(!stack.is_top(layer, cx));
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn loading_keeps_tab_path() {
+    mount(
+        |_, cx| {
+            let button = cx.focus_handle().tab_stop(true);
+            let reset = cx.focus_handle().tab_stop(true);
+            let busy = Rc::new(Cell::new(false));
+            (
+                (button.clone(), reset.clone()),
+                Box::new(move |_, _| {
+                    let start = busy.clone();
+                    div()
+                        .child(
+                            Button::new("deploy")
+                                .track_focus(&button)
+                                .loading(busy.get())
+                                .on_click(move |_, _, _| start.set(true)),
+                        )
+                        .child(Button::new("reset").track_focus(&reset))
+                        .into_any_element()
+                }),
+            )
+        },
+        |w, cx, (button, reset)| {
+            button.focus(w, cx);
+            key(w, cx, "enter");
+            draw(w, cx);
+            key(w, cx, "tab");
+            assert!(reset.is_focused(w));
+        },
+    );
+}
+
+#[cfg(feature = "labs")]
+#[test]
+#[ignore = "requires a Linux display"]
+fn action_row_is_a_tab_stop() {
+    let clicked = Rc::new(Cell::new(false));
+    let check = clicked.clone();
+    run(
+        move |_, _| {
+            Box::new(move |_, _| {
+                let clicked = clicked.clone();
+                ActionRow::new("settings", "Settings")
+                    .on_select(move |_, _, _| clicked.set(true))
+                    .into_any_element()
+            })
+        },
+        move |w, cx| {
+            w.focus_next(cx);
+            key(w, cx, "enter");
+            assert!(check.get());
+        },
+    );
+}

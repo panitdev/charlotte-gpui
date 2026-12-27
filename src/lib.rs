@@ -1,9 +1,11 @@
 //! Charlotte components for GPUI desktop applications.
 
+pub mod components;
 pub mod glass;
 pub mod motion;
 pub mod theme;
 
+pub use components::{Card, CardHeader, Label};
 pub use theme::Theme;
 
 /// Experimental components available with the `labs` feature.

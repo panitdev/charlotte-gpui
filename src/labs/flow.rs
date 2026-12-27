@@ -6,6 +6,7 @@ use gpui::{
     App, Entity, FocusHandle, FontWeight, MouseButton, Role, SharedString, Window, black, div,
     prelude::*, px,
 };
+use gpui_component::ElementExt;
 use std::time::Instant;
 
 /// Bottom-aligned command surface with nested destinations.
@@ -24,7 +25,6 @@ struct History {
     pages: Vec<SharedString>,
     previous: Option<(Instant, Option<SharedString>, usize)>,
     entered: Option<Instant>,
-    exit: Option<(Instant, f32)>,
     height: Height,
 }
 
@@ -83,32 +83,18 @@ struct Frame {
     depth: usize,
     height: f32,
     active: bool,
-    closing: bool,
     outgoing: bool,
 }
 
 impl History {
     fn visibility(&self, now: Instant) -> f32 {
-        if let Some((start, from)) = self.exit {
-            return from * (1. - ease(now.duration_since(start).as_secs_f32() / 0.20));
-        }
         self.entered.map_or(0., |start| {
             ease(now.duration_since(start).as_secs_f32() / 0.30)
         })
     }
-    fn dismiss(&mut self, now: Instant) {
-        if self.exit.is_none() {
-            self.exit = Some((now, self.visibility(now)));
-        }
-    }
     fn frame(&mut self, now: Instant, drawer: bool, reduced: bool) -> Frame {
         self.entered.get_or_insert(now);
-        let closing = self.exit.is_some();
-        let visibility = if reduced {
-            f32::from(!closing)
-        } else {
-            self.visibility(now)
-        };
+        let visibility = if reduced { 1. } else { self.visibility(now) };
         let mut active = self.height.advance(now, drawer, reduced);
         let mut page = self.pages.last().cloned();
         let mut depth = self.pages.len();
@@ -142,8 +128,7 @@ impl History {
             page,
             depth,
             height: self.height.value.value,
-            active: active || closing || visibility < 1.,
-            closing,
+            active: active || visibility < 1.,
             outgoing,
         }
     }
@@ -182,11 +167,8 @@ impl Flow {
     }
 
     fn navigate(&self, change: impl FnOnce(&mut History), window: &mut Window, cx: &mut App) {
-        if self.stack.is_top(&self.layer, cx) {
+        if self.stack.owns(window) && self.stack.is_top(&self.layer, cx) {
             self.history.update(cx, |h, cx| {
-                if h.exit.is_some() {
-                    return;
-                }
                 let old = (Instant::now(), h.pages.last().cloned(), h.pages.len());
                 change(h);
                 if h.pages.len() != old.2 {
@@ -201,9 +183,8 @@ impl Flow {
 
     /// Explicit completion is available even in a non-dismissible flow.
     pub fn finish(&self, window: &mut Window, cx: &mut App) {
-        if self.stack.is_top(&self.layer, cx) {
-            self.history.update(cx, |h, _| h.dismiss(Instant::now()));
-            window.refresh();
+        if self.stack.owns(window) && self.stack.is_top(&self.layer, cx) {
+            self.stack.close(window, cx);
         }
     }
 }
@@ -239,28 +220,14 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
         let owner = stack.clone();
         let panel = cx.focus_handle().tab_index(isize::MIN);
         let t = self.theme;
-        let keys = history.clone();
         stack.push(
             restore,
-            false,
-            move |event, window, cx| {
-                if event.keystroke.key == "escape" && self.dismissible {
-                    keys.update(cx, |h, _| h.dismiss(Instant::now()));
-                    window.refresh();
-                }
-            },
-            move |layer, window, cx| {
+            self.dismissible,
+            |_, _, _| {},
+            move |layer, transition, window, cx| {
                 let reduced = cx.reduce_motion();
                 let frame = history.update(cx, |h, _| h.frame(Instant::now(), DRAWER, reduced));
-                if frame.closing && frame.visibility <= 0. && owner.is_top(layer, cx) {
-                    let owner = owner.clone();
-                    let layer = layer.clone();
-                    window.defer(cx, move |window, cx| {
-                        if owner.is_top(&layer, cx) {
-                            owner.close(window, cx)
-                        }
-                    });
-                } else if frame.active {
+                if frame.active {
                     window.request_animation_frame();
                 }
                 let page = frame.page;
@@ -276,11 +243,7 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
                 let close = flow.clone();
                 let screen = window.viewport_size();
                 let sheet = DRAWER || screen.width < px(640.);
-                if layer.is_focused(window)
-                    && !frame.outgoing
-                    && !frame.closing
-                    && frame.opacity > 0.
-                {
+                if layer.is_focused(window) && !frame.outgoing && frame.opacity > 0. {
                     let layer = layer.clone();
                     let panel = panel.clone();
                     window.defer(cx, move |window, cx| {
@@ -340,7 +303,42 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
                 } else {
                     px(16.)
                 };
+                let transition = transition.clone();
+                let caption = title.clone();
                 let surface = div()
+                    .on_prepaint(move |bounds, _, _| {
+                        let caption = caption.clone();
+                        transition.record(move |remaining| {
+                            let alpha = remaining * frame.visibility;
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .bg(black().opacity(0.5 * alpha))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(bounds.left())
+                                        .top(bounds.top() + offset * (frame.visibility - alpha))
+                                        .w(bounds.size.width)
+                                        .h(bounds.size.height)
+                                        .opacity(alpha)
+                                        .bg(t.background)
+                                        .text_color(t.foreground)
+                                        .shadow_lg()
+                                        .when(sheet, |el| {
+                                            el.rounded_tl(px(theme::RADIUS_XL))
+                                                .rounded_tr(px(theme::RADIUS_XL))
+                                        })
+                                        .when(!sheet, |el| el.rounded(px(24.)))
+                                        .p_5()
+                                        .font(theme::sans())
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_lg()
+                                        .child(caption.clone()),
+                                )
+                                .into_any_element()
+                        });
+                    })
                     .id("flow")
                     .role(Role::Dialog)
                     .aria_label(title.clone())
@@ -413,10 +411,9 @@ impl<const DRAWER: bool> FlowPanel<DRAWER> {
                             }),
                     )
                     .child(surface)
-                    .when(
-                        frame.outgoing || frame.closing || frame.opacity == 0.,
-                        |el| el.child(div().absolute().inset_0().occlude()),
-                    )
+                    .when(frame.outgoing || frame.opacity == 0., |el| {
+                        el.child(div().absolute().inset_0().occlude())
+                    })
                     .into_any_element()
             },
             window,
@@ -442,8 +439,7 @@ mod tests {
         assert_eq!(h.frame(at(350), false, false).opacity, 0.);
         assert!(h.frame(at(600), false, false).opacity > 0.);
         assert!(!h.frame(at(760), false, false).active);
-        h.dismiss(at(800));
-        assert_eq!(h.frame(at(810), false, true).visibility, 0.);
+        assert!(!h.frame(at(810), false, true).active);
     }
 
     #[test]

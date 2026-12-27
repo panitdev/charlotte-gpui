@@ -337,3 +337,40 @@ fn select_compares_against_live_value() {
         },
     );
 }
+
+#[cfg(feature = "labs")]
+#[test]
+#[ignore = "requires a Linux display"]
+fn escape_then_enter_cannot_save() {
+    mount(
+        |w, cx| {
+            let (host, stack) = OverlayHost::new(w, cx);
+            let save = cx.focus_handle().tab_stop(true);
+            let saved = Rc::new(Cell::new(false));
+            let state = (save.clone(), saved.clone());
+            FlowDialog::new("Finish").open(
+                &stack,
+                cx.focus_handle(),
+                move |_, _, _| {
+                    let saved = saved.clone();
+                    Button::new("save")
+                        .track_focus(&save)
+                        .on_click(move |_, _, _| saved.set(true))
+                },
+                w,
+                cx,
+            );
+            (
+                state,
+                Box::new(move |_, _| div().size_full().child(host.clone()).into_any_element()),
+            )
+        },
+        |w, cx, (save, saved)| {
+            save.focus(w, cx);
+            draw(w, cx);
+            key(w, cx, "escape");
+            key(w, cx, "enter");
+            assert!(!saved.get());
+        },
+    );
+}

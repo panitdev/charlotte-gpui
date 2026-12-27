@@ -5,7 +5,7 @@ use gpui::{
     WeakEntity, Window, WindowId, div, point, prelude::*, px, size,
 };
 use gpui_component::FocusTrapElement;
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc, time::Instant};
 
 /// Place below when possible, otherwise use the larger side and limit scrolling
 /// content to the available height. Anchors use window coordinates.
@@ -33,7 +33,23 @@ pub fn place_popup(
     Bounds::new(point(x, y), size(width, height))
 }
 
-type Content = dyn Fn(&FocusHandle, &mut Window, &mut App) -> AnyElement;
+// Exit frames are paint-only descriptions. Never retain the layer builder,
+// dispatch tree, focus trap or application-supplied content after dismissal.
+type PaintExit = dyn Fn(f32) -> AnyElement;
+struct Exit {
+    started: Instant,
+    paint: Box<PaintExit>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Transition(Rc<RefCell<Option<Box<PaintExit>>>>);
+impl Transition {
+    pub fn record(&self, paint: impl Fn(f32) -> AnyElement + 'static) {
+        self.0.replace(Some(Box::new(paint)));
+    }
+}
+
+type Content = dyn Fn(&FocusHandle, &Transition, &mut Window, &mut App) -> AnyElement;
 type Keys = dyn Fn(&KeyDownEvent, &mut Window, &mut App);
 
 #[derive(Clone, IntoElement)]
@@ -43,13 +59,14 @@ struct Layer {
     restore: FocusHandle,
     stack: OverlayStack,
     content: Rc<Content>,
+    transition: Transition,
     keys: Rc<Keys>,
     escape: bool,
 }
 
 impl RenderOnce for Layer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let child = (self.content)(&self.focus, window, cx);
+        let child = (self.content)(&self.focus, &self.transition, window, cx);
         let focus = self.focus.clone();
         div()
             .absolute()
@@ -81,6 +98,7 @@ impl RenderOnce for Layer {
 /// Owns the live layers for one window, keeping covered content mounted.
 pub struct OverlayHost {
     layers: Vec<Layer>,
+    exit: Option<Exit>,
     next_id: usize,
 }
 
@@ -88,6 +106,7 @@ impl OverlayHost {
     pub fn new(window: &Window, cx: &mut App) -> (Entity<Self>, OverlayStack) {
         let host = cx.new(|_| Self {
             layers: vec![],
+            exit: None,
             next_id: 0,
         });
         let stack = OverlayStack {
@@ -99,11 +118,23 @@ impl OverlayHost {
 }
 
 impl Render for OverlayHost {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let exit = self.exit.as_ref().and_then(|e| {
+            let elapsed = e.started.elapsed().as_secs_f32() / 0.2;
+            if elapsed >= 1. || cx.reduce_motion() {
+                return None;
+            }
+            window.request_animation_frame();
+            Some((e.paint)(1. - crate::motion::ease(elapsed)))
+        });
+        if exit.is_none() {
+            self.exit = None;
+        }
         div()
             .absolute()
             .inset_0()
             .children(self.layers.iter().cloned())
+            .children(exit)
     }
 }
 
@@ -142,7 +173,19 @@ impl OverlayStack {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.push(restore, true, keys, render, window, cx);
+        self.push(
+            restore,
+            true,
+            keys,
+            move |focus, _, w, cx| render(focus, w, cx),
+            window,
+            cx,
+        );
+    }
+
+    #[cfg(feature = "labs")]
+    pub(crate) fn owns(&self, window: &Window) -> bool {
+        window.window_handle().window_id() == self.window
     }
 
     pub(crate) fn push(
@@ -150,7 +193,7 @@ impl OverlayStack {
         restore: FocusHandle,
         escape: bool,
         keys: impl Fn(&KeyDownEvent, &mut Window, &mut App) + 'static,
-        render: impl Fn(&FocusHandle, &mut Window, &mut App) -> AnyElement + 'static,
+        render: impl Fn(&FocusHandle, &Transition, &mut Window, &mut App) -> AnyElement + 'static,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -161,12 +204,14 @@ impl OverlayStack {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
             host.next_id += 1;
+            host.exit = None;
             host.layers.push(Layer {
                 id: host.next_id,
                 focus,
                 restore,
                 stack: self.clone(),
                 content: Rc::new(render),
+                transition: Default::default(),
                 keys: Rc::new(keys),
                 escape,
             });
@@ -190,6 +235,15 @@ impl OverlayStack {
         }
         let _ = self.host.update(cx, |host, cx| {
             if let Some(layer) = host.layers.pop() {
+                host.exit = layer
+                    .transition
+                    .0
+                    .take()
+                    .filter(|_| !cx.reduce_motion())
+                    .map(|paint| Exit {
+                        started: Instant::now(),
+                        paint,
+                    });
                 let target = target.unwrap_or(&layer.restore);
                 let exposed = host.layers.last().map(|l| &l.focus);
                 if target.is_rendered(window)

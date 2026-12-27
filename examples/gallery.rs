@@ -1,12 +1,14 @@
 use charlotte_gpui::{
-    Button, ButtonSize as Size, ButtonVariant as Variant, Card, Label, OverlayHost, Theme,
-    glass::GlassDemo, theme,
+    Button, ButtonSize as Size, ButtonVariant as Variant, Card, Label, OverlayHost, Theme, theme,
 };
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, FontWeight, Window, WindowBounds, WindowOptions,
     div, prelude::*, px, size,
 };
 
+#[path = "gallery/glass.rs"]
+mod glass;
+use glass::GlassDemo;
 #[path = "gallery/settings.rs"]
 mod settings;
 use settings::Settings;

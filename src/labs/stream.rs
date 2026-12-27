@@ -9,6 +9,7 @@ use std::{collections::VecDeque, ops::Range, rc::Rc, time::Instant};
 
 /// Durations in milliseconds. Set `burst_threshold` to None to always trickle.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct StreamOptions {
     pub tick: u32,
     pub max_lag: u32,
@@ -19,6 +20,45 @@ pub struct StreamOptions {
     pub stagger: u32,
     pub burst_fade: u32,
     pub burst_stagger: u32,
+}
+
+impl StreamOptions {
+    pub fn tick(mut self, value: u32) -> Self {
+        self.tick = value;
+        self
+    }
+    pub fn max_lag(mut self, value: u32) -> Self {
+        self.max_lag = value;
+        self
+    }
+    pub fn finish_lag(mut self, value: u32) -> Self {
+        self.finish_lag = value;
+        self
+    }
+    pub fn min_rate(mut self, value: u32) -> Self {
+        self.min_rate = value;
+        self
+    }
+    pub fn burst_threshold(mut self, value: Option<u32>) -> Self {
+        self.burst_threshold = value;
+        self
+    }
+    pub fn fade(mut self, value: u32) -> Self {
+        self.fade = value;
+        self
+    }
+    pub fn stagger(mut self, value: u32) -> Self {
+        self.stagger = value;
+        self
+    }
+    pub fn burst_fade(mut self, value: u32) -> Self {
+        self.burst_fade = value;
+        self
+    }
+    pub fn burst_stagger(mut self, value: u32) -> Self {
+        self.burst_stagger = value;
+        self
+    }
 }
 
 impl Default for StreamOptions {
@@ -306,6 +346,7 @@ impl RenderOnce for StreamText {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AgentStepState {
     Pending,
     Running,
@@ -314,6 +355,7 @@ pub enum AgentStepState {
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AgentThinkingMode {
     #[default]
     Collapsed,

@@ -65,9 +65,9 @@ impl Samples {
                 .justify_center()
         };
         let small = if i == 2 {
-            ToggleSize::Small
+            ControlSize::Sm
         } else {
-            ToggleSize::Default
+            ControlSize::Default
         };
         let mut card = Card::new().theme(t).w_full();
         let mut header = Card::header("Production").theme(t).divider(i == 3);

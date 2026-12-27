@@ -7,6 +7,7 @@ use gpui::{
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TableVariant {
     #[default]
     Framed,
@@ -14,6 +15,7 @@ pub enum TableVariant {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TableDensity {
     Compact,
     #[default]

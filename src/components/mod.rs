@@ -16,4 +16,4 @@ pub use menu::{DropdownMenu, Select};
 pub use table::{
     CellAlign, SortDirection, Table, TableColumn, TableDensity, TableRow, TableVariant,
 };
-pub use toggle::{CheckState, Checkbox, Switch, ToggleSize};
+pub use toggle::{CheckState, Checkbox, ControlSize, Switch};

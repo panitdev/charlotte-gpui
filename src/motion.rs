@@ -33,7 +33,7 @@ pub fn cubic_bezier(time: f32, points: [f32; 4]) -> f32 {
 }
 
 #[derive(Default, Debug, Clone, Copy)]
-pub struct Spring {
+pub(crate) struct Spring {
     pub value: f32,
     pub velocity: f32,
 }

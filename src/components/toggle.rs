@@ -43,10 +43,11 @@ impl CheckState {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum ToggleSize {
+#[non_exhaustive]
+pub enum ControlSize {
     #[default]
     Default,
-    Small,
+    Sm,
 }
 
 #[derive(Clone, Copy)]
@@ -57,7 +58,7 @@ struct Geometry {
     travel: f32,
 }
 
-impl ToggleSize {
+impl ControlSize {
     fn geometry(self) -> Geometry {
         match self {
             Self::Default => Geometry {
@@ -66,7 +67,7 @@ impl ToggleSize {
                 thumb: (25., 16.),
                 travel: 17.,
             },
-            Self::Small => Geometry {
+            Self::Sm => Geometry {
                 width: 36.,
                 height: 16.,
                 thumb: (20., 13.),
@@ -95,13 +96,15 @@ pub struct Toggle<V: Copy + From<bool> + Into<CheckState> + 'static> {
     id: ElementId,
     switch: bool,
     theme: Theme,
-    size: ToggleSize,
+    size: ControlSize,
     checked: Option<V>,
     default_checked: V,
     disabled: bool,
     invalid: bool,
     rtl: bool,
     reduced: bool,
+    glass: bool,
+    stripes: bool,
     label: Option<SharedString>,
     aria_label: Option<SharedString>,
     focus: Option<FocusHandle>,
@@ -113,6 +116,11 @@ pub struct Toggle<V: Copy + From<bool> + Into<CheckState> + 'static> {
 impl Switch {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self::build(id, true)
+    }
+    /// Add contrasting track stripes to make refraction visible.
+    pub fn striped(mut self, striped: bool) -> Self {
+        self.stripes = striped;
+        self
     }
     pub fn rtl(mut self, rtl: bool) -> Self {
         self.rtl = rtl;
@@ -140,13 +148,15 @@ impl<V: Copy + From<bool> + Into<CheckState> + 'static> Toggle<V> {
             id: id.into(),
             switch,
             theme: Theme::default(),
-            size: ToggleSize::Default,
+            size: ControlSize::Default,
             checked: None,
             default_checked: V::from(false),
             disabled: false,
             invalid: false,
             rtl: false,
             reduced: false,
+            glass: true,
+            stripes: false,
             label: None,
             aria_label: None,
             focus: None,
@@ -160,7 +170,7 @@ impl<V: Copy + From<bool> + Into<CheckState> + 'static> Toggle<V> {
         self.theme = theme;
         self
     }
-    pub fn size(mut self, size: ToggleSize) -> Self {
+    pub fn size(mut self, size: ControlSize) -> Self {
         self.size = size;
         self
     }
@@ -178,6 +188,11 @@ impl<V: Copy + From<bool> + Into<CheckState> + 'static> Toggle<V> {
     }
     pub fn invalid(mut self, invalid: bool) -> Self {
         self.invalid = invalid;
+        self
+    }
+    /// Enable the optical lens independently of other motion (on by default).
+    pub fn glass(mut self, enabled: bool) -> Self {
+        self.glass = enabled;
         self
     }
     pub fn reduced_motion(mut self, reduced: bool) -> Self {
@@ -224,7 +239,7 @@ impl State {
         state
     }
 
-    fn advance(&mut self, switch: bool, cancel: bool, reduced: bool) -> bool {
+    fn advance(&mut self, switch: bool, cancel: bool, reduced: bool, glass: bool) -> bool {
         let now = Instant::now();
         let dt = self
             .previous
@@ -236,7 +251,7 @@ impl State {
             self.lens
                 .sync_switch(self.value == CheckState::Checked, false);
         }
-        let mut moving = self.lens.advance(dt, !switch, true, reduced);
+        let mut moving = self.lens.advance(dt, !switch, glass, reduced);
         if !switch {
             let target = f32::from(self.value != CheckState::Unchecked);
             if reduced {
@@ -323,7 +338,13 @@ impl<V: Copy + From<bool> + Into<CheckState> + 'static> RenderOnce for Toggle<V>
                 state.value = value;
             }
             state.lens.dark = theme.is_dark;
-            if state.advance(switch, self.disabled || !window.is_window_active(), reduced) {
+            state.lens.stripes = self.stripes;
+            if state.advance(
+                switch,
+                self.disabled || !window.is_window_active(),
+                reduced,
+                self.glass,
+            ) {
                 window.request_animation_frame();
             }
             (state.value, state.lens.progress())
@@ -521,7 +542,7 @@ mod tests {
 
     #[test]
     fn mirrored_drag_respects_both_sizes_and_reduced_motion() {
-        for size in [ToggleSize::Small, ToggleSize::Default] {
+        for size in [ControlSize::Sm, ControlSize::Default] {
             let g = size.geometry();
             assert!(g.center(0., true) > g.center(1., true));
             assert_eq!(g.center(0., true), g.center(1., false));
@@ -532,7 +553,7 @@ mod tests {
                 state.lens.drag_scaled(at(0.6), false, g.travel, rtl);
                 assert_eq!(state.release(true, false), Some(true));
                 state.value = CheckState::Checked;
-                assert!(!state.advance(true, false, true));
+                assert!(!state.advance(true, false, true, true));
                 assert_eq!(state.lens.progress(), 1.);
                 state.lens.press(at(1.));
                 state.lens.drag_scaled(at(0.75), false, g.travel, rtl);
@@ -540,7 +561,7 @@ mod tests {
                 state.lens.press(at(0.75));
                 state.lens.drag_scaled(at(0.), false, g.travel, rtl);
                 // Becoming disabled during a drag cancels the pending change.
-                assert!(!state.advance(true, true, true));
+                assert!(!state.advance(true, true, true, true));
                 assert_eq!(state.release(true, true), None);
                 assert_eq!(state.lens.progress(), 1.);
             }
@@ -556,7 +577,7 @@ mod tests {
         state.lens.press(Default::default());
         assert_eq!(state.release(false, true), Some(true));
         state.lens.press(Default::default());
-        assert!(!state.advance(false, true, true));
+        assert!(!state.advance(false, true, true, true));
         assert_eq!(state.release(false, true), None);
         assert!(!CheckState::Checked.next());
     }

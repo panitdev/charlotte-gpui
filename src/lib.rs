@@ -1,7 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod components;
-pub mod glass;
+mod glass;
 pub mod motion;
 pub mod overlay;
 pub mod text;
@@ -9,8 +9,8 @@ pub mod theme;
 
 pub use components::{
     AlertDialog, Button, ButtonSize, ButtonVariant, Card, CardHeader, CellAlign, CheckState,
-    Checkbox, Dialog, DropdownMenu, Input, Label, Select, SortDirection, Switch, Table,
-    TableColumn, TableDensity, TableRow, TableVariant, Textarea, ToggleSize,
+    Checkbox, ControlSize, Dialog, DropdownMenu, Input, Label, Select, SortDirection, Switch,
+    Table, TableColumn, TableDensity, TableRow, TableVariant, Textarea,
 };
 pub use overlay::{OverlayHost, OverlayStack};
 pub use text::{InputState, TextEvent, TextareaState};
@@ -20,7 +20,9 @@ pub use theme::Theme;
 #[cfg(feature = "labs")]
 pub mod labs;
 
-/// Wrap the top-level view in this root to provide keyboard navigation and editor services.
+/// The `gpui-component` 1.1.0 Root is part of the public integration contract.
+/// Wrap each window once for keyboard navigation and editor services. An
+/// existing gpui-component root can be reused without nesting another root.
 pub use gpui_component::Root;
 
 /// Call once at startup before constructing text fields. Apps already initializing

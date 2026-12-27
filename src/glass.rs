@@ -1,20 +1,16 @@
-//! Shared lens rendering and interactive samples. Only the surface drawn by the control can be refracted.
+//! Shared lens rendering. Only the surface drawn by the control can be refracted.
 
 use crate::motion::Spring;
-use gpui::{
-    Bounds, BoxShadow, ClickEvent, MouseButton, MouseMoveEvent, Pixels, Point, RenderImage, Role,
-    Window, canvas, div, fill, point, prelude::*, px, rgb, size,
-};
+use gpui::{Bounds, BoxShadow, Pixels, Point, RenderImage, Window, fill, point, px, rgb, size};
 use image::{Frame, Rgba, RgbaImage};
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 
 // Default geometry in packages/switch/src/index.tsx. The button has a fixed
 // sample width so neither the pointer nor the lens changes its hit target.
+#[cfg(test)]
 const TRACK: (f32, f32) = (46., 20.);
 const BUTTON: (f32, f32) = (116., 40.);
 const TRAVEL: f32 = 17.;
-const GRID_SIZE: usize = 100;
-const BUTTON_ID: usize = GRID_SIZE;
 
 struct Press {
     start: Point<Pixels>,
@@ -34,6 +30,7 @@ pub(crate) struct Motion {
     bloom: Spring,
     pub(crate) flash: f32,
     pub(crate) dark: bool,
+    pub(crate) stripes: bool,
 }
 
 impl Motion {
@@ -77,9 +74,21 @@ impl Motion {
         let surface = Surface {
             dimensions,
             gray: 0,
-            stripes: false,
+            stripes: self.stripes,
         };
         window.paint_quad(fill(bounds, track).corner_radii(px(dimensions.1 / 2.)));
+        if self.stripes {
+            for x in (10..36)
+                .step_by(6)
+                .filter(|x| *x as f32 <= dimensions.0 - 10.)
+            {
+                let stripe = Bounds::new(
+                    bounds.origin + point(px(x as f32), px(0.)),
+                    size(px(2.), bounds.size.height),
+                );
+                window.paint_quad(fill(stripe, rgb(0x505050)));
+            }
+        }
         lens.paint_overlay(surface, bounds, Some(track.to_rgb()), Some(solid), window);
     }
 
@@ -211,12 +220,15 @@ struct Surface {
 }
 
 impl Surface {
+    fn stripe_at(self, x: f32) -> bool {
+        (10. ..self.dimensions.0 - 8.).contains(&x) && (x - 10.) % 6. < 2.
+    }
     fn sample(self, x: f32, y: f32) -> f32 {
         let (w, h) = self.dimensions;
         let (dx, dy) = normal(x - w * 0.5, y - h * 0.5, w, h);
         let coverage = (h * 0.5 + 0.5 - dx.hypot(dy)).clamp(0., 1.);
         let mut color = self.gray as f32;
-        if self.stripes && (10. ..36.).contains(&x) && (x - 10.) % 6. < 2. {
+        if self.stripes && self.stripe_at(x) {
             color = 80.;
         }
         255. + coverage * (color - 255.)
@@ -312,6 +324,11 @@ impl Lens {
         let bend = strength * curvature * curvature * self.mix;
         let sample_x = self.center.0 + x - bend * nx;
         let sample_y = self.center.1 + y - bend * ny;
+        let tint = if surface.stripes && surface.stripe_at(sample_x) {
+            Some(rgb(0x505050))
+        } else {
+            tint
+        };
         if let (Some((lx, ly)), Some(color)) = (self.light, tint) {
             // A broad tilted softbox and a smaller reflection on the far edge.
             // The compact lobes taper to zero rather than tracing the full rim.
@@ -416,7 +433,8 @@ impl Lens {
         RgbaImage::from_fn(w, h, |i, j| {
             let x = ((i as f32 + 0.5) / w as f32 - 0.5) * self.width;
             let y = ((j as f32 + 0.5) / h as f32 - 0.5) * self.height;
-            if self.light.is_none() && tint.is_some() && x >= left && x <= right {
+            if !surface.stripes && self.light.is_none() && tint.is_some() && x >= left && x <= right
+            {
                 if row.0 != j {
                     row = (j, self.pixel(surface, tint, x, y, scale));
                 }
@@ -425,29 +443,6 @@ impl Lens {
                 self.pixel(surface, tint, x, y, scale)
             }
         })
-    }
-
-    fn paint(self, surface: Surface, bounds: Bounds<Pixels>, window: &mut Window) {
-        let radius = px(surface.dimensions.1 / 2.);
-        let gray = |v: u8| rgb(u32::from(v) * 0x010101);
-        window.paint_quad(fill(bounds, gray(surface.gray)).corner_radii(radius));
-        if surface.stripes {
-            for x in (10..36).step_by(6) {
-                let stripe = Bounds::new(
-                    bounds.origin + point(px(x as f32), px(0.)),
-                    size(px(2.), bounds.size.height),
-                );
-                window.paint_quad(fill(stripe, gray(80)));
-            }
-        }
-        let tint = (surface.dimensions == BUTTON).then(|| gray(surface.gray));
-        self.paint_overlay(
-            surface,
-            bounds,
-            tint,
-            tint.is_none().then(gpui::white),
-            window,
-        );
     }
 
     fn paint_overlay(
@@ -525,254 +520,6 @@ impl Lens {
             window
                 .paint_quad(fill(thumb, color.opacity(opacity)).corner_radii(px(self.height / 2.)));
         }
-    }
-}
-
-/// Interactive Switch and Button samples used by the gallery.
-pub struct GlassDemo {
-    controls: Vec<Motion>,
-    previous_frame: Option<Instant>,
-    glass: bool,
-    stripes: bool,
-    reduced: bool,
-    grid: bool,
-    clicks: usize,
-}
-
-impl GlassDemo {
-    /// Start with the default-size Switch and a wide Button.
-    pub fn new(_: &mut Context<Self>) -> Self {
-        Self {
-            controls: (0..=GRID_SIZE).map(|_| Motion::default()).collect(),
-            previous_frame: None,
-            glass: true,
-            stripes: false,
-            reduced: false,
-            grid: false,
-            clicks: 0,
-        }
-    }
-
-    fn control(&self, index: usize, disabled: bool, cx: &Context<Self>) -> impl IntoElement {
-        let button = index == BUTTON_ID;
-        let state = &self.controls[index];
-        let lens = Lens::new(state, button);
-        let surface = Surface {
-            dimensions: if button { BUTTON } else { TRACK },
-            gray: if button {
-                23
-            } else {
-                (229. - 206. * (state.x.value / TRAVEL).clamp(0., 1.)) as u8
-            },
-            stripes: self.stripes && !button,
-        };
-        let (w, h) = surface.dimensions;
-        let control = div()
-            .id(("glass", index))
-            .flex_none()
-            .w(px(w))
-            .h(px(h))
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| lens.paint(surface, bounds, window),
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .when(button, |el| {
-                el.text_sm().text_color(rgb(0xfafafa)).child("Press me")
-            });
-
-        if disabled {
-            return control.opacity(0.5).cursor_not_allowed();
-        }
-        control
-            .tab_index(0)
-            .focus_visible(|s| {
-                s.shadow(vec![
-                    BoxShadow::new(px(0.), px(0.), rgb(0x999999).opacity(0.5).into())
-                        .spread_radius(px(3.)),
-                ])
-            })
-            .when_else(
-                button,
-                |el| el.role(Role::Button).aria_label("Press me"),
-                |el| {
-                    el.role(Role::Switch)
-                        .aria_label(format!("Switch {}", index + 1))
-                        .aria_toggled(state.checked.into())
-                },
-            )
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.controls[index].press(event.position);
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    if this.controls[index].release(button, true) {
-                        this.clicks += 1;
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    if this.controls[index].press.is_some() {
-                        this.controls[index].release(button, false);
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                // Pointer release above decides taps and drags exactly once.
-                if matches!(event, ClickEvent::Mouse(_)) {
-                    return;
-                }
-                let state = &mut this.controls[index];
-                if button {
-                    this.clicks += 1;
-                } else {
-                    state.checked = !state.checked;
-                }
-                state.flash = 0.22;
-                cx.notify();
-            }))
-    }
-
-    fn option(
-        &self,
-        label: &'static str,
-        field: fn(&mut Self) -> &mut bool,
-        enabled: bool,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        div()
-            .id(label)
-            .tab_index(0)
-            .role(Role::Button)
-            .aria_label(label)
-            .aria_toggled(enabled.into())
-            .rounded_full()
-            .px_3()
-            .py_1()
-            .text_sm()
-            .cursor_pointer()
-            .bg(rgb(if enabled { 0x27272a } else { 0xf0f0f2 }))
-            .text_color(rgb(if enabled { 0xffffff } else { 0x3f3f46 }))
-            .focus_visible(|s| s.bg(rgb(0x475569)).text_color(rgb(0xffffff)))
-            .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let value = field(this);
-                *value = !*value;
-                cx.notify();
-            }))
-    }
-}
-
-impl Render for GlassDemo {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = Instant::now();
-        let dt = self.previous_frame.map_or(1. / 60., |last| {
-            now.duration_since(last).as_secs_f32().min(0.1)
-        });
-        let reduced = self.reduced || cx.reduce_motion();
-        let mut moving = false;
-        for (index, control) in self.controls.iter_mut().enumerate() {
-            if !window.is_window_active() {
-                control.press = None;
-            }
-            moving |= control.advance(dt, index == BUTTON_ID, self.glass, reduced);
-        }
-        self.previous_frame = moving.then_some(now);
-        if moving {
-            window.request_animation_frame();
-        }
-
-        let drag = cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-            if let Some((index, state)) = this
-                .controls
-                .iter_mut()
-                .enumerate()
-                .find(|(_, state)| state.press.is_some())
-            {
-                if event.dragging() {
-                    state.drag(event.position, index == BUTTON_ID);
-                } else {
-                    state.press = None;
-                }
-                cx.notify();
-            }
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .tab_group()
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |_, _, window, _| {
-                        // Capture movement anywhere in the window, including beyond
-                        // the fixed control rect, without adding a second hitbox.
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                            if phase.capture() {
-                                drag(event, window, cx);
-                            }
-                        });
-                    },
-                )
-                .absolute()
-                .size_full(),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(self.option("Glass", |s| &mut s.glass, self.glass, cx))
-                    .child(self.option("Stripes", |s| &mut s.stripes, self.stripes, cx))
-                    .child(self.option("Reduce motion", |s| &mut s.reduced, self.reduced, cx))
-                    .child(self.option("100 switches", |s| &mut s.grid, self.grid, cx)),
-            )
-            .when_else(
-                self.grid,
-                |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_4()
-                            .max_w(px(610.))
-                            .children((0..GRID_SIZE).map(|index| self.control(index, false, cx))),
-                    )
-                },
-                |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_5()
-                            .text_sm()
-                            .child("Notifications")
-                            .child(self.control(0, false, cx))
-                            .child("Disabled")
-                            .child(self.control(1, true, cx))
-                            .child(self.control(BUTTON_ID, false, cx))
-                            .child(format!("Clicks  {}", self.clicks)),
-                    )
-                },
-            )
     }
 }
 

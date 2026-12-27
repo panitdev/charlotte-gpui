@@ -58,6 +58,7 @@ const BLUE_700: u32 = 0x1447e6;
 
 /// Each field corresponds to a custom property in `packages/theme/theme.css`.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct Theme {
     pub is_dark: bool,
     pub background: Hsla,
@@ -95,6 +96,12 @@ impl Default for Theme {
 }
 
 impl Theme {
+    /// Customize any palette tokens, starting with a complete light or dark theme.
+    pub fn customize(mut self, edit: impl FnOnce(&mut Self)) -> Self {
+        edit(&mut self);
+        self
+    }
+
     pub fn light() -> Self {
         Self {
             is_dark: false,

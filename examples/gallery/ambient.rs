@@ -1,5 +1,5 @@
 use charlotte_gpui::{
-    Card, OverlayStack, Switch, Theme, ToggleSize, labs::AmbientBackground, theme,
+    Card, ControlSize, OverlayStack, Switch, Theme, labs::AmbientBackground, theme,
 };
 use gpui::{Context, FontWeight, SharedString, Window, div, prelude::*, px};
 use std::time::Instant;
@@ -84,7 +84,7 @@ impl Render for Ambient {
             .map(|(index, (label, checked))| {
                 Switch::new(("ambient-option", index))
                     .theme(t)
-                    .size(ToggleSize::Small)
+                    .size(ControlSize::Sm)
                     .label(label)
                     .checked(checked)
                     .disabled(index == 3 && cx.reduce_motion())

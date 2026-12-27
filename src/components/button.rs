@@ -16,6 +16,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ButtonVariant {
     #[default]
     Default,
@@ -44,6 +45,7 @@ impl ButtonVariant {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ButtonSize {
     #[default]
     Default,
@@ -105,6 +107,7 @@ pub struct Button {
     loading_text: Option<SharedString>,
     animate_width: bool,
     reduced_motion: bool,
+    glass: bool,
     focus: Option<FocusHandle>,
     on_click: Option<OnClick>,
 }
@@ -132,6 +135,7 @@ impl Button {
             loading_text: None,
             animate_width: false,
             reduced_motion: false,
+            glass: true,
             focus: None,
             on_click: None,
         }
@@ -180,6 +184,11 @@ impl Button {
     /// Spring between measured content widths. Full-width and square buttons keep their size.
     pub fn animate_width(mut self, animate: bool) -> Self {
         self.animate_width = animate;
+        self
+    }
+    /// Enable the optical lens independently of other motion (on by default).
+    pub fn glass(mut self, enabled: bool) -> Self {
+        self.glass = enabled;
         self
     }
     pub fn reduced_motion(mut self, reduced: bool) -> Self {
@@ -240,7 +249,7 @@ impl ButtonState {
 
     fn advance(&mut self, button: &Button, reduced: bool, dt: f32) -> bool {
         self.lens.dark = button.theme.is_dark;
-        let glass = button.variant != ButtonVariant::Link;
+        let glass = button.glass && button.variant != ButtonVariant::Link;
         if !button.enabled() {
             self.lens.release(true, false);
             self.hovered = false;

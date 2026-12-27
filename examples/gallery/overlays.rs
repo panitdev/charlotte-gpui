@@ -1,8 +1,8 @@
 //! Local sample data based on Charlotte's SortAndSelect story.
 use charlotte_gpui::{
-    AlertDialog, Button, ButtonSize, ButtonVariant, CellAlign, CheckState, Checkbox, Dialog,
-    DropdownMenu, Input, InputState, Label, OverlayStack, Select, SortDirection, Switch, Table,
-    TableColumn, TableRow, Theme, ToggleSize,
+    AlertDialog, Button, ButtonSize, ButtonVariant, CellAlign, CheckState, Checkbox, ControlSize,
+    Dialog, DropdownMenu, Input, InputState, Label, OverlayStack, Select, SortDirection, Switch,
+    Table, TableColumn, TableRow, Theme,
 };
 use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, SharedString, Window, div, prelude::*, px,
@@ -230,7 +230,7 @@ impl Overlays {
             .cell(
                 Checkbox::new(("select", id))
                     .theme(t)
-                    .size(ToggleSize::Small)
+                    .size(ControlSize::Sm)
                     .aria_label(format!("Select {} run", run.agent))
                     .checked(run.selected)
                     .on_change(cx.processor(move |this, checked, _, cx| {
@@ -268,7 +268,7 @@ impl Render for Overlays {
         let header = Checkbox::new("all")
             .theme(t)
             .aria_label("Select all runs")
-            .size(ToggleSize::Small)
+            .size(ControlSize::Sm)
             .checked(all)
             .disabled(self.rows.is_empty() || self.loading)
             .on_change(cx.processor(|this, state, _, cx| {
@@ -323,7 +323,7 @@ impl Render for Overlays {
                         Switch::new("show-loading")
                             .theme(t)
                             .label("Loading")
-                            .size(ToggleSize::Small)
+                            .size(ControlSize::Sm)
                             .checked(self.loading)
                             .on_change(cx.processor(|this, loading, _, cx| {
                                 this.loading = loading;

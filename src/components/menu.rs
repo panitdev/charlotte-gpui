@@ -10,7 +10,7 @@ use gpui::{
     Pixels, Role, ScrollHandle, SharedString, Window, div, prelude::*, px, size,
 };
 
-use super::{Button, ButtonSize, ButtonVariant};
+use super::{Button, ButtonSize, ButtonVariant, ControlSize};
 use crate::{
     overlay::{OverlayStack, place_popup},
     theme::{self, Theme},
@@ -132,7 +132,7 @@ pub struct Select {
     default_value: Option<SharedString>,
     placeholder: SharedString,
     on_change: Option<Change>,
-    small: bool,
+    size: ControlSize,
     invalid: bool,
 }
 
@@ -144,7 +144,7 @@ impl Select {
             default_value: None,
             placeholder: "Select".into(),
             on_change: None,
-            small: false,
+            size: ControlSize::Default,
             invalid: false,
         }
     }
@@ -160,8 +160,8 @@ impl Select {
         self.menu.focus = Some(focus.clone());
         self
     }
-    pub fn small(mut self, small: bool) -> Self {
-        self.small = small;
+    pub fn size(mut self, size: ControlSize) -> Self {
+        self.size = size;
         self
     }
     pub fn invalid(mut self, invalid: bool) -> Self {
@@ -444,9 +444,21 @@ impl RenderOnce for Select {
             .items_center()
             .justify_between()
             .gap(px(8.))
-            .h(px(if self.small { 36. } else { 44. }))
-            .px(px(if self.small { 10. } else { 12. }))
-            .text_size(px(if self.small { 14. } else { 15. }))
+            .h(px(if self.size == ControlSize::Sm {
+                36.
+            } else {
+                44.
+            }))
+            .px(px(if self.size == ControlSize::Sm {
+                10.
+            } else {
+                12.
+            }))
+            .text_size(px(if self.size == ControlSize::Sm {
+                14.
+            } else {
+                15.
+            }))
             .text_color(if selected.is_some() {
                 t.foreground
             } else {

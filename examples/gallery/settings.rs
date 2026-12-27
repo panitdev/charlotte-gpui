@@ -1,7 +1,7 @@
 //! The demo simulates a save locally. Only a successful attempt replaces the saved data.
 use charlotte_gpui::{
-    Button, ButtonSize, ButtonVariant, Card, CheckState, Checkbox, Input, InputState, Switch,
-    TextEvent, Textarea, TextareaState, Theme, ToggleSize,
+    Button, ButtonSize, ButtonVariant, Card, CheckState, Checkbox, ControlSize, Input, InputState,
+    Switch, TextEvent, Textarea, TextareaState, Theme,
 };
 use gpui::{App, Context, Entity, SharedString, Window, div, prelude::*};
 use std::time::Duration;
@@ -177,7 +177,7 @@ impl Render for Settings {
         let busy = self.status == Status::Saving;
         let dirty = self.saved != self.draft;
         let off = busy || !self.draft.notify;
-        let small = ToggleSize::Small;
+        let small = ControlSize::Sm;
         let message = match self.status {
             Status::Failed => "Save failed. Your edits are still here.",
             Status::Saved => "Saved in this session.",

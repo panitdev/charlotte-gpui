@@ -85,7 +85,7 @@ Linux X11 가상 창(Xvfb, SwiftShader)에서 확인했다. Select를 연 채 Ta
 | --- | --- | --- |
 | ActionRow / Interactive, Disabled | Navigation의 Profile, Contact 및 Flows의 메뉴 행 | 클릭 콜백과 비활성 상태. 아이콘은 시스템 글꼴 기호로 대체 |
 | Collapsible / Controlled, Disabled | Navigation의 About this preview | 열림 반전과 모션 줄이기 검사. 내장 트리거 사용 |
-| Sidebar / Collapsible, Links | Navigation의 Account, Security, Workspace | 숨은 자식의 활성 상태 전파와 유효 경로 복구 검사. 링크는 앱 콜백으로 연결하고 패널 전환은 즉시 반영 |
+| Sidebar / Collapsible, Links | Navigation의 Account, Security, Workspace | 숨은 자식의 활성 상태 전파와 유효 경로 복구 검사. 패널 슬라이드, 접기, 강조 위치와 너비 전환 지원. 링크는 앱 콜백으로 연결 |
 | CommandDrawer / Nested | Flows의 Command drawer → Settings → Profile | 중첩 경로와 뒤로 가기 검사. 드래그 닫기와 화면 전환 애니메이션 미지원 |
 | FlowDialog / Default, NonDismissible, Mobile | Flows의 Flow dialog와 Required setup | 이름 편집 후 검토 및 저장. 작은 창에서 하단 정렬. 높이와 불투명도 전환 애니메이션 미지원 |
 | StreamText / Replay | Streaming에서 Stream example로 새 응답 생성 | UTF-8 경계, 스트리밍 속도와 모션 줄이기 검사. 사용자 정의 렌더러 지원 |

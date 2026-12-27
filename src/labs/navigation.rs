@@ -2,10 +2,112 @@
 //! dispatch. Routing and link handling belong to the application.
 use crate::{Button, ButtonSize, ButtonVariant, Theme, motion, theme};
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, Role, SharedString,
-    Window, div, prelude::*, px,
+    AnyElement, App, Bounds, ClickEvent, ElementId, Entity, FocusHandle, FontWeight, Hsla,
+    MouseButton, PathBuilder, Pixels, Role, SharedString, Window, canvas, div, fill, point,
+    prelude::*, px,
 };
-use std::{collections::HashMap, rc::Rc, time::Instant};
+use std::{cell::Cell, collections::HashMap, f32::consts::FRAC_PI_2, rc::Rc, time::Instant};
+
+const PANEL_EASE: [f32; 4] = [0.32, 0.72, 0., 1.];
+const COLOR_EASE: [f32; 4] = [0.4, 0., 0.2, 1.];
+
+#[derive(Default)]
+struct Tween {
+    start: Option<Instant>,
+    from: f32,
+    target: f32,
+}
+
+impl Tween {
+    // Sample the previous curve before changing direction, including reversals
+    // between frames. First render and reduced motion have no entrance effect.
+    fn sample(
+        &mut self,
+        target: f32,
+        now: Instant,
+        duration: f32,
+        ease: [f32; 4],
+        reduced: bool,
+    ) -> f32 {
+        let value = if let Some(start) = self.start
+            && !reduced
+            && self.from != self.target
+        {
+            let elapsed = now.duration_since(start).as_secs_f32();
+            if elapsed >= duration {
+                self.target
+            } else {
+                self.from
+                    + (self.target - self.from) * motion::cubic_bezier(elapsed / duration, ease)
+            }
+        } else if reduced || self.start.is_none() {
+            target
+        } else {
+            self.target
+        };
+        if self.start.is_none() || target != self.target || reduced {
+            self.from = value;
+            self.target = target;
+            self.start = Some(now);
+        }
+        value
+    }
+
+    fn animate(
+        &mut self,
+        target: f32,
+        duration: f32,
+        ease: [f32; 4],
+        window: &Window,
+        cx: &App,
+    ) -> f32 {
+        let value = self.sample(target, Instant::now(), duration, ease, cx.reduce_motion());
+        if value != target {
+            window.request_animation_frame();
+        }
+        value
+    }
+}
+
+fn chevron(angle: f32, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let (sin, cos) = angle.sin_cos();
+            let at = |x: f32, y: f32| {
+                bounds.center() + point(px(x * cos - y * sin), px(y * cos + x * sin))
+            };
+            let mut path = PathBuilder::stroke(px(1.5));
+            path.move_to(at(-2., -4.));
+            path.line_to(at(2., 0.));
+            path.line_to(at(-2., 4.));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .size(px(16.))
+    .flex_none()
+}
+
+#[derive(Default)]
+struct Highlight {
+    hovered: bool,
+    pressed: bool,
+    fade: Tween,
+}
+
+impl Highlight {
+    fn set(state: &Entity<Self>, hover: bool, press: bool, cx: &mut App) {
+        state.update(cx, |s, cx| {
+            if (s.hovered, s.pressed) != (hover, press) {
+                s.hovered = hover;
+                s.pressed = press;
+                cx.notify();
+            }
+        })
+    }
+}
 
 type Select = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -121,7 +223,7 @@ impl ActionRow {
     }
 }
 impl RenderOnce for ActionRow {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = self.theme;
         let (fg, hover) = if self.destructive {
             (t.destructive, t.destructive.opacity(0.1))
@@ -129,11 +231,31 @@ impl RenderOnce for ActionRow {
             (t.card_foreground, t.accent.opacity(0.5))
         };
         let tint = self.tint.or(self.destructive.then_some(fg));
-        let id = if self.disabled {
+        let id: ElementId = if self.disabled {
             (self.id, "disabled").into()
         } else {
             self.id
         };
+        let state = window.use_keyed_state(id.clone(), cx, |_, _| Highlight::default());
+        let focus = self.focus.unwrap_or_else(|| {
+            window
+                .use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone()
+        });
+        let focused = window.last_input_was_keyboard() && focus.is_focused(window);
+        let amount = state.update(cx, |s, cx| {
+            if !window.is_window_active() {
+                s.pressed = false;
+                s.hovered = false;
+            }
+            let target = if s.pressed {
+                1.3
+            } else {
+                f32::from(s.hovered || focused)
+            };
+            s.fade.animate(target, 0.15, COLOR_EASE, window, cx)
+        });
         let row = div()
             .id(id)
             .role(Role::Button)
@@ -194,11 +316,32 @@ impl RenderOnce for ActionRow {
         if self.disabled {
             return row.opacity(0.5).cursor_not_allowed();
         }
+        let down = state.clone();
+        let up = state.clone();
+        let outside = state.clone();
         row.tab_index(0)
+            .track_focus(&focus)
             .cursor_pointer()
-            .when_some(self.focus, |d, f| d.track_focus(&f))
-            .hover(move |s| s.bg(hover))
-            .focus_visible(move |s| s.bg(hover))
+            .bg(Hsla {
+                a: hover.a * amount,
+                ..hover
+            })
+            .on_hover(move |hovered, _, cx| {
+                if !state.read(cx).pressed {
+                    Highlight::set(&state, *hovered, false, cx);
+                }
+            })
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                Highlight::set(&down, true, true, cx)
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                Highlight::set(&up, true, false, cx)
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                if outside.read(cx).pressed {
+                    Highlight::set(&outside, false, false, cx);
+                }
+            })
             .on_click(move |event, w, cx| {
                 if let Some(select) = &self.select {
                     select(event, w, cx)
@@ -271,6 +414,9 @@ impl ParentElement for Collapsible {
 }
 
 struct Disclosure {
+    hovered: bool,
+    shadow: Tween,
+    rotation: Tween,
     own: bool,
     target: bool,
     start: Instant,
@@ -298,6 +444,9 @@ impl RenderOnce for Collapsible {
         let target = self.open.unwrap_or(self.default_open);
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| Disclosure {
             own: self.default_open,
+            hovered: false,
+            shadow: Tween::default(),
+            rotation: Tween::default(),
             target,
             start: now,
             from: f32::from(target),
@@ -306,7 +455,22 @@ impl RenderOnce for Collapsible {
         });
         let open = self.open.unwrap_or(state.read(cx).own);
         let reduced = cx.reduce_motion();
-        let progress = state.update(cx, |s, _| s.progress(open, now, reduced));
+        let (progress, rotation, shadow) = state.update(cx, |s, cx| {
+            let depth = if open {
+                0.
+            } else if s.hovered {
+                2.
+            } else {
+                1.
+            };
+            (
+                s.progress(open, now, reduced),
+                s.rotation
+                    .animate(f32::from(open), 0.15, COLOR_EASE, window, cx),
+                s.shadow.animate(depth, 0.15, COLOR_EASE, window, cx),
+            )
+        });
+        let hover = state.clone();
         if progress != f32::from(open) {
             window.request_animation_frame();
         }
@@ -328,11 +492,10 @@ impl RenderOnce for Collapsible {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.label.clone()),
             )
-            .child(
-                div()
-                    .text_color(t.muted_foreground)
-                    .child(if open { "⌃" } else { "⌄" }),
-            );
+            .child(chevron(
+                (1. + 2. * rotation) * FRAC_PI_2,
+                t.muted_foreground,
+            ));
         let trigger = Button::new("trigger")
             .theme(t)
             .size(ButtonSize::Lg)
@@ -360,7 +523,12 @@ impl RenderOnce for Collapsible {
             .border_1()
             .border_color(t.border)
             .rounded(px(23.))
-            .when(!open, |d| d.shadow(vec![theme::shadow(0.04)]))
+            .when(shadow > 0., |d| {
+                d.shadow(vec![
+                    gpui::BoxShadow::new(px(0.), px(shadow), gpui::black().opacity(0.04 * shadow))
+                        .blur_radius(px(2. + 3. * (shadow - 1.).max(0.))),
+                ])
+            })
             .on_children_prepainted(move |bounds, _, cx| {
                 let width = f32::from(bounds[0].size.width);
                 if measure.read(cx).width != width {
@@ -372,6 +540,12 @@ impl RenderOnce for Collapsible {
             })
             .id(self.id)
             .aria_expanded(open)
+            .on_hover(move |hovered, _, cx| {
+                hover.update(cx, |s, cx| {
+                    s.hovered = *hovered;
+                    cx.notify();
+                })
+            })
             .child(trigger)
             .when(open || progress > 0., |d| {
                 d.child(
@@ -485,25 +659,45 @@ impl SidebarState {
         }
     }
     // Resolve the path against live items. Stop at the closest surviving panel.
-    fn resolve(
-        &mut self,
-        mut sections: Vec<SidebarSection>,
-    ) -> (Option<SharedString>, Vec<SidebarSection>) {
-        let mut title = None;
+    fn resolve(&mut self, mut sections: &[SidebarSection]) {
         for (depth, key) in self.path.iter().enumerate() {
             let Some(item) = sections
-                .iter_mut()
-                .flat_map(|s| &mut s.items)
+                .iter()
+                .flat_map(|s| &s.items)
                 .find(|i| &i.key == key && !i.submenu.is_empty())
             else {
                 self.path.truncate(depth);
                 break;
             };
-            title = Some(item.label.clone());
-            sections = std::mem::take(&mut item.submenu);
+            sections = &item.submenu;
         }
-        (title, sections)
     }
+}
+
+// Extract the deeper panel first so both panels can own their non-cloneable
+// elements. Keep the parent marked as a branch, including its active fill.
+fn take_panel(
+    mut sections: &mut Vec<SidebarSection>,
+    path: &[SharedString],
+) -> Option<(Option<SharedString>, Vec<SidebarSection>)> {
+    let mut title = None;
+    for key in path {
+        let item = sections
+            .iter_mut()
+            .flat_map(|s| &mut s.items)
+            .find(|i| &i.key == key && !i.submenu.is_empty())?;
+        title = Some(item.label.clone());
+        item.active |= item
+            .submenu
+            .iter()
+            .flat_map(|s| &s.items)
+            .any(SidebarItem::contains_active);
+        sections = &mut item.submenu;
+    }
+    Some((
+        title,
+        std::mem::replace(sections, vec![SidebarSection::default()]),
+    ))
 }
 type StateChange = Rc<dyn Fn(SidebarState, &mut Window, &mut App)>;
 type Navigate = Rc<dyn Fn(&SharedString, &mut Window, &mut App)>;
@@ -580,14 +774,303 @@ impl Sidebar {
     }
 }
 
+#[derive(Default)]
+struct Fold {
+    height: Rc<Cell<f32>>,
+    amount: Tween,
+    angle: Tween,
+}
+impl Fold {
+    fn update(&mut self, visible: bool, window: &Window, cx: &App) -> (f32, f32) {
+        let target = f32::from(visible);
+        (
+            self.amount.animate(target, 0.18, PANEL_EASE, window, cx),
+            self.angle.animate(target, 0.15, COLOR_EASE, window, cx) * FRAC_PI_2,
+        )
+    }
+
+    fn clip(&self, amount: f32, child: gpui::Div) -> gpui::Div {
+        let height = self.height.clone();
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .when(amount < 1., |d| {
+                d.h(px(height.get() * amount))
+                    .overflow_hidden()
+                    .opacity(amount)
+            })
+            .on_children_prepainted(move |bounds, _, _| height.set(bounds[0].size.height.into()))
+            .child(child.flex_none())
+    }
+}
+
+// Both paths point into the live tree. Reversing a push reuses the same two
+// panels and changes only the destination of their shared animation.
+struct Slide {
+    left: Vec<SharedString>,
+    right: Vec<SharedString>,
+    position: Tween,
+    width: Tween,
+}
+
+impl Slide {
+    fn new(path: &[SharedString]) -> Self {
+        Self {
+            left: path.to_vec(),
+            right: path.to_vec(),
+            position: Tween::default(),
+            width: Tween::default(),
+        }
+    }
+
+    fn advance(&mut self, path: &[SharedString], now: Instant, reduced: bool) -> f32 {
+        if path != self.left && path != self.right {
+            let current = if self.position.target == 1. {
+                &self.right
+            } else {
+                &self.left
+            };
+            let forward = path.len() >= current.len();
+            (self.left, self.right) = if forward {
+                (current.clone(), path.to_vec())
+            } else {
+                (path.to_vec(), current.clone())
+            };
+            self.position = Tween::default();
+            self.position
+                .sample(f32::from(!forward), now, 0.22, PANEL_EASE, true);
+        }
+        let target = f32::from(path == self.right && self.right != self.left);
+        self.position.sample(target, now, 0.22, PANEL_EASE, reduced)
+    }
+}
+
+#[derive(Default)]
+struct Pill {
+    visible: bool,
+    x: Tween,
+    y: Tween,
+    width: Tween,
+    opacity: Tween,
+}
+
+type HoveredRow = Rc<Cell<Option<(Bounds<Pixels>, bool)>>>;
+
+impl Pill {
+    fn paint(
+        &mut self,
+        row: Option<(Bounds<Pixels>, bool)>,
+        origin: gpui::Point<Pixels>,
+        color: Hsla,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let opacity = self.opacity.animate(
+            f32::from(row.is_some_and(|(_, active)| !active)),
+            0.2,
+            motion::DEFAULT_EASE,
+            window,
+            cx,
+        );
+        let target = row
+            .map(|(b, _)| {
+                [
+                    f32::from(b.origin.x - origin.x),
+                    f32::from(b.origin.y - origin.y),
+                    f32::from(b.size.width),
+                ]
+            })
+            .unwrap_or([self.x.target, self.y.target, self.width.target]);
+        let snap = !self.visible && row.is_some();
+        self.visible = row.is_some();
+        let mut dimensions = [0.; 3];
+        for (i, tween) in [&mut self.x, &mut self.y, &mut self.width]
+            .into_iter()
+            .enumerate()
+        {
+            if snap {
+                *tween = Tween::default();
+            }
+            dimensions[i] = tween.animate(target[i], 0.2, motion::DEFAULT_EASE, window, cx);
+        }
+        if opacity > 0. {
+            let [x, y, w] = dimensions;
+            let bounds = Bounds::new(origin + point(px(x), px(y)), gpui::size(px(w), px(36.)));
+            window.paint_quad(fill(bounds, color.opacity(0.055 * opacity)).corner_radii(px(18.)));
+        }
+    }
+}
+
+struct RowMotion {
+    focus: FocusHandle,
+    hovered: bool,
+    active: Tween,
+    emphasis: Tween,
+    actions: Tween,
+    fold: Fold,
+    lens: crate::glass::Motion,
+    frame: Option<Instant>,
+}
+
 struct Panel {
+    exiting: bool,
+    hovered: HoveredRow,
     t: Theme,
     state: SidebarState,
     change: StateChange,
     navigate: Option<Navigate>,
 }
 impl Panel {
-    fn row(&self, item: SidebarItem, nested: bool) -> AnyElement {
+    fn render(
+        &self,
+        id: ElementId,
+        x: f32,
+        title: Option<SharedString>,
+        sections: Vec<SidebarSection>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement + use<> {
+        let t = self.t;
+        let exiting = self.exiting;
+        let change = &self.change;
+        let state = &self.state;
+        let rail = state.collapsed;
+        let hovered = &self.hovered;
+        let current = hovered.clone();
+        let pill = window.use_state(cx, |_, _| Pill::default());
+        let mut body = div()
+            .id(id)
+            .absolute()
+            .top_0()
+            .left(px(x))
+            .size_full()
+            .px(px(10.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .pt(px(12.))
+            .pb(px(32.))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        pill.update(cx, |p, cx| {
+                            p.paint(
+                                current.get(),
+                                bounds.origin,
+                                t.sidebar_foreground,
+                                window,
+                                cx,
+                            )
+                        });
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
+        if let Some(title) = title {
+            let back = change.clone();
+            let mut next = state.clone();
+            next.path.pop();
+            body = body
+                .child(
+                    Button::new("back")
+                        .disabled(exiting)
+                        .theme(t)
+                        .size(ButtonSize::Sm)
+                        .variant(ButtonVariant::Ghost)
+                        .full_width(true)
+                        .aria_label("Back")
+                        .label(if rail { "←" } else { "←  Back" })
+                        .on_click(move |_, w, cx| back(next.clone(), w, cx)),
+                )
+                .when(!rail, |d| {
+                    d.child(
+                        div()
+                            .px(px(12.))
+                            .text_color(t.muted_foreground)
+                            .child(title),
+                    )
+                });
+        }
+        for (i, section) in sections.into_iter().enumerate() {
+            let mut group = div()
+                .id(("section", i))
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(px(2.))
+                .when(i > 0 && section.separator, |d| {
+                    d.pt(px(10.)).border_t_1().border_color(t.sidebar_border)
+                });
+            let fold = window.use_keyed_state(("fold", i), cx, |_, _| Fold::default());
+            let visible = !section.collapsible
+                || rail
+                || section.label.as_ref().is_none_or(|label| {
+                    state
+                        .sections
+                        .get(label)
+                        .copied()
+                        .unwrap_or(!section.default_closed)
+                });
+            let (amount, angle) = fold.update(cx, |f, cx| f.update(visible, window, cx));
+            if let Some(label) = section.label.filter(|_| !rail) {
+                let header = div()
+                    .h(px(28.))
+                    .px(px(12.))
+                    .text_size(px(13.))
+                    .text_color(t.muted_foreground)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(label.clone());
+                if section.collapsible {
+                    let set = change.clone();
+                    let mut next = state.clone();
+                    next.sections.insert(label.clone(), !visible);
+                    group = group.child(
+                        header
+                            .id("heading")
+                            .when(!exiting, |d| d.tab_index(0))
+                            .cursor_pointer()
+                            .role(Role::Button)
+                            .aria_label(label)
+                            .aria_expanded(visible)
+                            .focus_visible(move |s| s.bg(t.sidebar_accent))
+                            .child(chevron(angle, t.muted_foreground))
+                            .on_click(move |_, w, cx| set(next.clone(), w, cx)),
+                    );
+                } else {
+                    group = group.child(header);
+                }
+            }
+            if rail && !section.items.iter().any(|i| i.icon.is_some()) {
+                continue;
+            }
+            if visible || amount > 0. {
+                let mut rows = div().flex().flex_col().gap(px(2.));
+                for item in section
+                    .items
+                    .into_iter()
+                    .filter(|i| !rail || i.icon.is_some())
+                {
+                    rows = rows.child(self.row(item, false, window, cx));
+                }
+                group = group.child(fold.read(cx).clip(amount, rows));
+            }
+            body = body.child(group);
+        }
+        body.when(exiting, |d| d.child(div().absolute().inset_0().occlude()))
+    }
+    fn row(
+        &self,
+        item: SidebarItem,
+        nested: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let t = self.t;
         let rail = self.state.collapsed;
         let inline = !nested && !item.children.is_empty();
@@ -601,13 +1084,72 @@ impl Panel {
                 .copied()
                 .unwrap_or(item.default_open);
         let active = item.highlighted(open);
-        let color = if active {
-            t.sidebar_foreground
-        } else if item.muted {
+        let motion = window.use_keyed_state(item.key.clone(), cx, |_, cx| RowMotion {
+            focus: cx.focus_handle(),
+            hovered: false,
+            active: Tween::default(),
+            emphasis: Tween::default(),
+            actions: Tween::default(),
+            fold: Fold::default(),
+            lens: Default::default(),
+            frame: None,
+        });
+        let (focus, highlighted, selected, emphasis, actions, (amount, angle)) =
+            motion.update(cx, |s, cx| {
+                let now = Instant::now();
+                let dt = s.frame.map_or(1. / 60., |last| {
+                    now.duration_since(last).as_secs_f32().min(0.1)
+                });
+                if !window.is_window_active() {
+                    s.lens.release(true, false);
+                    s.hovered = false;
+                }
+                s.lens.dark = t.is_dark;
+                let moving = s.lens.advance(dt, true, true, cx.reduce_motion());
+                s.frame = moving.then_some(now);
+                if moving {
+                    window.request_animation_frame();
+                }
+                let highlighted = !self.exiting
+                    && if window.last_input_was_keyboard() {
+                        s.focus.contains_focused(window, cx)
+                    } else {
+                        s.hovered || s.lens.is_pressed()
+                    };
+                (
+                    s.focus.clone(),
+                    highlighted,
+                    s.active
+                        .animate(f32::from(active), 0.2, motion::DEFAULT_EASE, window, cx),
+                    s.emphasis.animate(
+                        f32::from(active || highlighted),
+                        0.2,
+                        motion::DEFAULT_EASE,
+                        window,
+                        cx,
+                    ),
+                    if item.actions.is_some() {
+                        s.actions
+                            .animate(f32::from(highlighted), 0.15, COLOR_EASE, window, cx)
+                    } else {
+                        0.
+                    },
+                    s.fold.update(open, window, cx),
+                )
+            });
+        let color = if item.muted {
             t.muted_foreground
+                .blend(t.sidebar_foreground.opacity(emphasis))
         } else {
-            t.sidebar_foreground.opacity(0.8)
+            t.sidebar_foreground.opacity(0.8 + 0.2 * emphasis)
         };
+        let down = motion.clone();
+        let up = motion.clone();
+        let outside = motion.clone();
+        let hover = motion.clone();
+        let paint = motion.clone();
+        let clicked = motion.clone();
+        let pill = self.hovered.clone();
         let mut next = self.state.clone();
         next.select(&item.key, inline, panel);
         let change = self.change.clone();
@@ -618,15 +1160,56 @@ impl Panel {
             .role(Role::Button)
             .aria_label(item.label.clone())
             .aria_selected(item.active)
-            .tab_index(0)
+            .when(!self.exiting, |d| d.tab_index(0))
             .cursor_pointer()
             .rounded_full()
+            .relative()
             .flex()
             .items_center()
             .flex_1()
             .min_w_0()
             .h_full()
             .focus_visible(move |s| s.shadow(vec![t.focus_ring(false)]))
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        paint.read(cx).lens.paint_button(bounds, t.sidebar, window);
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                down.update(cx, |s, cx| {
+                    s.lens.press(event.position);
+                    cx.notify();
+                })
+            })
+            .on_mouse_move(move |event, _, cx| {
+                if hover.read(cx).lens.is_pressed() {
+                    hover.update(cx, |s, cx| {
+                        s.lens.drag(event.position, true);
+                        cx.notify();
+                    });
+                }
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _, cx| {
+                up.update(cx, |s, cx| {
+                    s.lens.release(true, true);
+                    s.hovered = true;
+                    cx.notify();
+                })
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, cx| {
+                if outside.read(cx).lens.is_pressed() {
+                    outside.update(cx, |s, cx| {
+                        s.lens.release(true, false);
+                        s.hovered = false;
+                        cx.notify();
+                    });
+                }
+            })
             .gap(px(12.))
             .px(px(12.))
             .when_some(item.icon, |d, i| {
@@ -652,7 +1235,13 @@ impl Panel {
                 .children(item.badge)
                 .when(panel, |d| d.child("›"))
             })
-            .on_click(move |_, w, cx| {
+            .on_click(move |event, w, cx| {
+                if matches!(event, ClickEvent::Keyboard(_)) {
+                    clicked.update(cx, |s, cx| {
+                        s.lens.flash = 0.18;
+                        cx.notify();
+                    });
+                }
                 if let Some(select) = &navigate {
                     select(&key, w, cx);
                 }
@@ -660,21 +1249,39 @@ impl Panel {
                     change(next.clone(), w, cx);
                 }
             });
+        let over = motion.clone();
         let row = div()
+            .id("surface")
+            .relative()
+            .track_focus(&focus)
             .flex()
             .h(px(36.))
             .items_center()
             .rounded_full()
             .text_color(color)
-            .when(active, |d| d.bg(t.sidebar_foreground.opacity(0.09)))
-            .when(!active, |d| {
-                d.hover(move |s| {
-                    s.bg(t.sidebar_foreground.opacity(0.055))
-                        .text_color(t.sidebar_foreground)
+            .bg(t.sidebar_foreground.opacity(0.09 * selected))
+            .on_hover(move |hovered, _, cx| {
+                over.update(cx, |s, cx| {
+                    s.hovered = *hovered;
+                    cx.notify();
                 })
             })
+            .when(highlighted, |d| {
+                d.child(
+                    canvas(
+                        move |bounds, _, _| pill.set(Some((bounds, active))),
+                        |_, _, _, _| (),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            })
             .child(main)
-            .when(!rail, |d| d.children(item.actions))
+            .when(!rail && !self.exiting, |d| {
+                d.when_some(item.actions, |d, actions_element| {
+                    d.child(div().opacity(actions).child(actions_element))
+                })
+            })
             .when(inline && !rail, |d| {
                 let change = self.change.clone();
                 let mut next = self.state.clone();
@@ -683,7 +1290,7 @@ impl Panel {
                     div()
                         .id("toggle")
                         .role(Role::Button)
-                        .tab_index(0)
+                        .when(!self.exiting, |d| d.tab_index(0))
                         .cursor_pointer()
                         .aria_expanded(open)
                         .aria_label(item.label)
@@ -693,22 +1300,22 @@ impl Panel {
                         .size(px(36.))
                         .rounded_full()
                         .focus_visible(move |s| s.shadow(vec![t.focus_ring(false)]))
-                        .child(if open { "⌄" } else { "›" })
+                        .child(chevron(angle, t.muted_foreground))
                         .on_click(move |_, w, cx| change(next.clone(), w, cx)),
                 )
             });
         // Materialize before passing children to GPUI, so they own all state.
         let mut group = div().id(item.key).flex_none().child(row);
-        if open {
+        if open || amount > 0. {
             let mut guide = div()
                 .ml(px(20.))
                 .pl(px(8.))
                 .border_l_1()
                 .border_color(t.sidebar_border);
             for child in item.children {
-                guide = guide.child(self.row(child, true).into_any_element());
+                guide = guide.child(self.row(child, true, window, cx));
             }
-            group = group.child(guide);
+            group = group.child(motion.read(cx).fold.clip(amount, guide));
         }
         group.into_any_element()
     }
@@ -722,7 +1329,8 @@ impl RenderOnce for Sidebar {
         });
         let controlled = self.state.is_some();
         let mut state = self.state.unwrap_or_else(|| stored.read(cx).clone());
-        let (title, sections) = state.resolve(self.sections);
+        let mut tree = self.sections;
+        state.resolve(&tree);
         let rail = state.collapsed;
         let change: StateChange = Rc::new(move |next, w, cx| {
             if !controlled {
@@ -735,112 +1343,62 @@ impl RenderOnce for Sidebar {
                 change(next, w, cx);
             }
         });
-        let mut body = div()
-            .id("scroll")
+        let slide = window.use_keyed_state((self.id.clone(), "slide"), cx, |_, _| {
+            Slide::new(&state.path)
+        });
+        let (width, panels) = slide.update(cx, |slide, cx| {
+            let width = slide.width.animate(
+                if rail { 60. } else { self.width },
+                0.2,
+                PANEL_EASE,
+                window,
+                cx,
+            );
+            let p = slide.advance(&state.path, Instant::now(), cx.reduce_motion());
+            let mut panels = vec![(state.path.clone(), 0.)];
+            if p != slide.position.target {
+                window.request_animation_frame();
+                panels = vec![(slide.left.clone(), -p), (slide.right.clone(), 1. - p)];
+                panels.sort_by_key(|(path, _)| std::cmp::Reverse(path.len()));
+            }
+            (width, panels)
+        });
+        let mut viewport = div()
+            .relative()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(20.))
-            .pt(px(12.))
-            .pb(px(32.));
-        if let Some(title) = title {
-            let back = change.clone();
-            let mut next = state.clone();
-            next.path.pop();
-            body = body
-                .child(
-                    Button::new("back")
-                        .theme(t)
-                        .size(ButtonSize::Sm)
-                        .variant(ButtonVariant::Ghost)
-                        .full_width(true)
-                        .aria_label("Back")
-                        .label(if rail { "←" } else { "←  Back" })
-                        .on_click(move |_, w, cx| back(next.clone(), w, cx)),
-                )
-                .when(!rail, |d| {
-                    d.child(
-                        div()
-                            .px(px(12.))
-                            .text_color(t.muted_foreground)
-                            .child(title),
-                    )
-                });
-        }
-        let panel = Panel {
-            t,
-            state: state.clone(),
-            change: change.clone(),
-            navigate: self.navigate,
-        };
-        for (i, section) in sections.into_iter().enumerate() {
-            let mut group = div()
-                .id(("section", i))
-                .flex()
-                .flex_col()
-                .flex_none()
-                .gap(px(2.))
-                .when(i > 0 && section.separator, |d| {
-                    d.pt(px(10.)).border_t_1().border_color(t.sidebar_border)
-                });
-            let mut visible = true;
-            if let Some(label) = section.label.filter(|_| !rail) {
-                let header = div()
-                    .h(px(28.))
-                    .px(px(12.))
-                    .text_size(px(13.))
-                    .text_color(t.muted_foreground)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(label.clone());
-                if section.collapsible {
-                    visible = state
-                        .sections
-                        .get(&label)
-                        .copied()
-                        .unwrap_or(!section.default_closed);
-                    let set = change.clone();
-                    let mut next = state.clone();
-                    next.sections.insert(label.clone(), !visible);
-                    group = group.child(
-                        header
-                            .id("heading")
-                            .tab_index(0)
-                            .cursor_pointer()
-                            .role(Role::Button)
-                            .aria_label(label)
-                            .aria_expanded(visible)
-                            .focus_visible(move |s| s.bg(t.sidebar_accent))
-                            .child(if visible { "⌄" } else { "›" })
-                            .on_click(move |_, w, cx| set(next.clone(), w, cx)),
-                    );
-                } else {
-                    group = group.child(header);
-                }
-            }
-            if rail && !section.items.iter().any(|i| i.icon.is_some()) {
+            .overflow_hidden()
+            .mx(px(-10.));
+        for (path, offset) in panels {
+            let Some((title, sections)) = take_panel(&mut tree, &path) else {
                 continue;
-            }
-            if visible {
-                for item in section
-                    .items
-                    .into_iter()
-                    .filter(|i| !rail || i.icon.is_some())
-                {
-                    group = group.child(panel.row(item, false));
-                }
-            }
-            body = body.child(group);
+            };
+            let exiting = state.path != path;
+            let id = path.last().map_or(ElementId::from("root"), |key| {
+                (ElementId::from(key.clone()), "panel").into()
+            });
+            let body = window.with_element_namespace(self.id.clone(), |window| {
+                window.with_element_namespace(id.clone(), |window| {
+                    let panel = Panel {
+                        t,
+                        state: state.clone(),
+                        change: change.clone(),
+                        navigate: self.navigate.clone(),
+                        exiting,
+                        hovered: HoveredRow::default(),
+                    };
+                    panel.render(id, offset * width, title, sections, window, cx)
+                })
+            });
+            viewport = viewport.child(body);
         }
         state.collapsed = !rail;
         div()
             .id(self.id)
             .role(Role::Navigation)
             .h_full()
-            .w(px(if rail { 60. } else { self.width }))
+            .w(px(width))
+            .overflow_hidden()
             .flex_none()
             .flex()
             .flex_col()
@@ -850,7 +1408,7 @@ impl RenderOnce for Sidebar {
             .bg(t.sidebar)
             .text_color(t.sidebar_foreground)
             .text_size(px(14.))
-            .child(body)
+            .child(viewport)
             .when_some(self.footer, |d, (label, action)| {
                 d.child(
                     Button::new("new")
@@ -890,6 +1448,48 @@ impl RenderOnce for Sidebar {
 mod tests {
     use super::*;
     #[test]
+    fn rail_width_reverses_midflight_and_settles_exactly() {
+        let start = Instant::now();
+        let mut width = Tween::default();
+        let mut sample = |to, ms, reduced| {
+            width.sample(
+                to,
+                start + std::time::Duration::from_millis(ms),
+                0.2,
+                PANEL_EASE,
+                reduced,
+            )
+        };
+        assert_eq!(sample(268., 0, false), 268.);
+        assert_eq!(sample(60., 0, false), 268.);
+        let mid = sample(60., 55, false);
+        assert!((60. ..268.).contains(&mid));
+        assert_eq!(sample(268., 55, false), mid);
+        assert_eq!(sample(268., 255, false), 268.);
+        assert_eq!(sample(60., 256, true), 60.);
+        assert_eq!(sample(60., 257, false), 60.);
+    }
+
+    #[test]
+    fn sliding_panels_share_position_when_reversing_and_snap_when_reduced() {
+        let start = Instant::now();
+        let child = ["account".into()];
+        let mut slide = Slide::new(&[]);
+        assert_eq!(slide.advance(&child, start, false), 0.);
+        let later = start + std::time::Duration::from_millis(70);
+        let p = slide.advance(&child, later, false);
+        assert!(p > 0. && p < 1.);
+        assert_eq!(slide.advance(&[], later, false), p);
+        assert_eq!(slide.advance(&[], later, true), 0.);
+        assert_eq!(slide.advance(&child, later, true), 1.);
+        assert_eq!(slide.advance(&[], later, false), 1.);
+        assert_eq!(
+            slide.advance(&[], later + std::time::Duration::from_millis(220), false),
+            0.
+        );
+    }
+
+    #[test]
     fn active_child_moves_highlight_to_parent_only_when_hidden() {
         let parent = SidebarItem {
             children: vec![
@@ -913,11 +1513,12 @@ mod tests {
         state.select(&"account".into(), false, true);
         assert!(!state.collapsed);
         state.select(&"removed".into(), false, true);
-        let items = vec![SidebarSection::new(vec![SidebarItem {
+        let mut items = vec![SidebarSection::new(vec![SidebarItem {
             submenu: vec![SidebarSection::new(vec![SidebarItem::new("new", "New")])],
             ..SidebarItem::new("account", "Account")
         }])];
-        let (title, sections) = state.resolve(items);
+        state.resolve(&items);
+        let (title, sections) = take_panel(&mut items, &state.path).unwrap();
         assert_eq!(title.unwrap(), "Account");
         assert_eq!(state.path.len(), 1);
         assert_eq!(sections[0].items[0].key, "new");
@@ -931,6 +1532,9 @@ mod tests {
         let start = Instant::now();
         let mut s = Disclosure {
             own: false,
+            hovered: false,
+            shadow: Tween::default(),
+            rotation: Tween::default(),
             target: false,
             start,
             from: 0.,

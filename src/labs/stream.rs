@@ -1,6 +1,6 @@
 //! Streaming is presentation only. The app owns the source strings, queue and
 //! cancellation. Rebuild with the same IDs as chunks arrive.
-use super::{ChatComposer, ComposerStyle};
+use super::{ChatComposer, ComposerAppearance, ComposerStyle};
 use crate::{
     BoundsObserver, Button, ButtonSize, ButtonVariant, Part, TextareaState, Theme, measured, motion,
 };
@@ -1234,12 +1234,14 @@ mod run_motion_tests {
 pub struct ChatPosition {
     pub turn: ElementId,
     pub fraction: f32,
+    gap: Pixels,
 }
 
 impl ChatPosition {
     pub fn new(turn: impl Into<ElementId>, fraction: f32) -> Self {
         Self {
             turn: turn.into(),
+            gap: px(0.),
             fraction: if fraction.is_finite() {
                 fraction.clamp(0., 1.)
             } else {
@@ -1262,13 +1264,25 @@ pub struct ChatScrollHandle(Rc<RefCell<Bookmark>>);
 impl ChatScrollHandle {
     /// The position after the last nonempty layout, even after unmounting.
     pub fn position(&self) -> Option<ChatPosition> {
+        self.position_with_gap().map(|mut position| {
+            position.gap = px(0.);
+            position
+        })
+    }
+
+    /// Like [Self::position], retaining any free space above the first
+    /// visible turn in logical pixels. Useful for expanding a turn in place.
+    pub fn position_with_gap(&self) -> Option<ChatPosition> {
         self.0.borrow().current.clone()
     }
 
     /// Restore on the next render containing this turn. Notify the owner if
     /// already mounted. A newer request replaces a pending one.
     pub fn restore(&self, position: ChatPosition) {
-        self.0.borrow_mut().pending = Some(ChatPosition::new(position.turn, position.fraction));
+        self.0.borrow_mut().pending = Some(ChatPosition {
+            gap: position.gap,
+            ..ChatPosition::new(position.turn, position.fraction)
+        });
     }
 
     /// Cancel a pending restore, for example when history is exhausted.
@@ -1276,13 +1290,13 @@ impl ChatScrollHandle {
         self.0.borrow_mut().pending = None;
     }
 
-    fn resolve(&self, rows: &[(ElementId, bool)]) -> Option<(usize, f32, f32)> {
+    fn resolve(&self, rows: &[(ElementId, bool)]) -> Option<(usize, f32, f32, Pixels)> {
         let mut bookmark = self.0.borrow_mut();
         let saved = bookmark.pending.as_ref()?;
         let index = rows.iter().position(|(id, _)| *id == saved.turn)?;
-        let fraction = saved.fraction;
+        let (fraction, gap) = (saved.fraction, saved.gap);
         bookmark.pending = None;
-        Some((index, fraction, 0.))
+        Some((index, fraction, 0., gap))
     }
 }
 
@@ -1675,7 +1689,12 @@ impl Flight {
 }
 
 enum ChatBody {
-    Prompt(SharedString, bool),
+    Prompt {
+        text: SharedString,
+        queued: bool,
+        before: Option<AnyElement>,
+        after: Option<AnyElement>,
+    },
     Custom(AnyElement),
     Reply(Option<SharedString>, bool),
 }
@@ -2315,7 +2334,7 @@ impl RenderOnce for ChatTurn {
                     window,
                     cx,
                 ),
-                ChatBody::Prompt(..) => unreachable!(),
+                ChatBody::Prompt { .. } => unreachable!(),
             };
             (progress, s.height, body)
         });
@@ -2446,6 +2465,7 @@ pub struct AgentChat {
     composer: Option<ChatComposer>,
     style: ChatStyle,
     composer_style: ComposerStyle,
+    composer_appearance: ComposerAppearance,
     leading: Option<AnyElement>,
     before: Vec<AnyElement>,
     observer: Option<BoundsObserver>,
@@ -2468,6 +2488,7 @@ impl AgentChat {
             composer: None,
             style: Default::default(),
             composer_style: Default::default(),
+            composer_appearance: Default::default(),
             leading: None,
             before: vec![],
             observer: None,
@@ -2482,6 +2503,10 @@ impl AgentChat {
     }
     pub fn composer_style(mut self, style: ComposerStyle) -> Self {
         self.composer_style = style;
+        self
+    }
+    pub fn composer_appearance(mut self, appearance: ComposerAppearance) -> Self {
+        self.composer_appearance = appearance;
         self
     }
     /// Place a control inside the form, before the editor.
@@ -2534,10 +2559,10 @@ impl AgentChat {
                 .rows
                 .iter()
                 .position(|(id, _)| id == target)
-                .filter(|&i| matches!(self.children[i], ChatBody::Prompt(..)));
+                .filter(|&i| matches!(self.children[i], ChatBody::Prompt { .. }));
         }
         (fresh..self.rows.len()).rev().find(|&i|
-            matches!(&self.children[i], ChatBody::Prompt(message, _) if message.trim() == text.trim()))
+            matches!(&self.children[i], ChatBody::Prompt { text: message, .. } if message.trim() == text.trim()))
     }
     fn row(mut self, id: ElementId, body: ChatBody, reply: bool) -> Self {
         self.rows.push((id, reply));
@@ -2550,7 +2575,31 @@ impl AgentChat {
         text: impl Into<SharedString>,
         queued: bool,
     ) -> Self {
-        self.row(id.into(), ChatBody::Prompt(text.into(), queued), false)
+        self.user_group(id, text, queued, None, None)
+    }
+
+    /// A user prompt with optional elements above and below its bubble.
+    /// The entire group is one row for scrolling, arrival and measurement.
+    /// Include any desired spacing in the extra elements. Only the bubble
+    /// is the destination of a send flight.
+    pub fn user_group(
+        self,
+        id: impl Into<ElementId>,
+        text: impl Into<SharedString>,
+        queued: bool,
+        before: Option<AnyElement>,
+        after: Option<AnyElement>,
+    ) -> Self {
+        self.row(
+            id.into(),
+            ChatBody::Prompt {
+                text: text.into(),
+                queued,
+                before,
+                after,
+            },
+            false,
+        )
     }
     /// A non-reply row such as an actor header, timestamp or approval.
     pub fn metadata(self, id: impl Into<ElementId>, body: impl IntoElement) -> Self {
@@ -2617,7 +2666,7 @@ impl AgentChat {
             let anchor = s.rows.get(ix).and_then(|(id, _)| {
                 let i = self.rows.iter().position(|(next, _)| next == id)?;
                 let h = f32::from(scroll.bounds_for_item(ix)?.size.height);
-                Some((i, -f32::from(dy) / h.max(1.), h))
+                Some((i, -f32::from(dy) / h.max(1.), h, px(0.)))
             });
             let fresh = fresh_start(s.initialized, &s.rows, &self.rows, self.history_len);
             s.initialized = true;
@@ -2668,7 +2717,7 @@ impl AgentChat {
             if let Some(flight) = &s.flight
                 && flight.defer_replies
                 && let Some(i) = self.rows.iter().position(|(id, _)| *id == flight.id)
-                && matches!(&self.children[i], ChatBody::Prompt(_, false))
+                && matches!(&self.children[i], ChatBody::Prompt { queued: false, .. })
             {
                 self.rows.truncate(i + 1);
                 self.children.truncate(i + 1);
@@ -2722,7 +2771,7 @@ impl AgentChat {
         }
         // While a small trackpad delta is accumulating, inspect the bottom
         // edge before GPUI clamps the offset. Earlier rows can move it too.
-        let target = anchor.map(|(i, _, _)| i).or_else(|| {
+        let target = anchor.map(|(i, ..)| i).or_else(|| {
             if returning.is_some() || scroll.offset().y > -scroll.max_offset().y {
                 self.rows.len().checked_sub(1)
             } else {
@@ -2736,7 +2785,7 @@ impl AgentChat {
                 .zip(self.children)
                 .enumerate()
                 .map(|(i, ((id, _), body))| {
-                    let turn = !matches!(&body, ChatBody::Prompt(..));
+                    let turn = !matches!(&body, ChatBody::Prompt { .. });
                     let slide = tail.and_then(|t| t.rows.get(&id).map(|s| (s.clone(), t.rest)));
                     let mut row = div()
                         .id(id.clone())
@@ -2755,8 +2804,14 @@ impl AgentChat {
                         (Some(true), true) => 6.,
                         _ => 16.,
                     };
-                    let row = if let ChatBody::Prompt(text, _) = body {
-                        let mut message = div().flex().justify_end().pt(px(gap));
+                    let row = if let ChatBody::Prompt {
+                        text,
+                        before,
+                        after,
+                        ..
+                    } = body
+                    {
+                        let mut message = div().flex().justify_end();
                         let mut observer = self.observer.as_ref();
                         if let Some(flight) = flight.as_ref().filter(|f| f.id == id) {
                             window.request_animation_frame();
@@ -2789,7 +2844,9 @@ impl AgentChat {
                                     .max(0.);
                                     mix(collapse.min(height), height, flight.progress(to).1)
                                 });
-                                if !self.tail_motion {
+                                // The legacy height reveal measures the bubble alone.
+                                // Extra content needs its full space throughout the flight.
+                                if !self.tail_motion && before.is_none() && after.is_none() {
                                     row = row.flex().flex_col().justify_end().h(px(reserved));
                                 }
                                 message = message.flex_none().opacity(0.);
@@ -2799,17 +2856,26 @@ impl AgentChat {
                             });
                         }
                         let bubble = prompt(text, t, self.style);
-                        let bubble = measured(bubble, observer, Part::Prompt(id));
-                        row.child(
-                            message
-                                .when_some(self.style.user.max_width, |el, limit| {
-                                    el.max_w(
-                                        limit / self.style.user.width_fraction.clamp(0.001, 1.),
-                                    )
-                                    .ml_auto()
-                                })
-                                .child(bubble),
-                        )
+                        let bubble = measured(bubble, observer, Part::Prompt(id.clone()));
+                        let group = div()
+                            .w_full()
+                            .children(before)
+                            .child(
+                                message
+                                    .when_some(self.style.user.max_width, |el, limit| {
+                                        el.max_w(
+                                            limit / self.style.user.width_fraction.clamp(0.001, 1.),
+                                        )
+                                        .ml_auto()
+                                    })
+                                    .child(bubble),
+                            )
+                            .children(after);
+                        row.child(div().flex_none().pt(px(gap)).child(measured(
+                            group,
+                            self.observer.as_ref(),
+                            Part::PromptGroup(id),
+                        )))
                     } else {
                         row.child(ChatTurn {
                             now,
@@ -2888,7 +2954,7 @@ impl AgentChat {
                             scroll.set_offset(point(px(0.), px(remaining) - end));
                             return;
                         }
-                        let Some((_, fraction, old_height)) = anchor else {
+                        let Some((_, fraction, old_height, gap)) = anchor else {
                             let previous_bottom = target
                                 .and_then(|i| scroll.bounds_for_item(i))
                                 .map(|r| r.bottom() - scroll.bounds().top());
@@ -2904,7 +2970,7 @@ impl AgentChat {
                             f32::from(row.size.height)
                         };
                         let y = anchor_offset(
-                            f32::from(row.top() - bounds.top()),
+                            f32::from(row.top() - bounds.top() - gap),
                             height,
                             fraction,
                             f32::INFINITY,
@@ -2979,10 +3045,12 @@ impl AgentChat {
                 if let Some((id, _)) = state.rows.get(ix)
                     && let Some(row) = state.scroll.bounds_for_item(ix)
                 {
-                    handle.0.borrow_mut().current = Some(ChatPosition::new(
+                    let mut position = ChatPosition::new(
                         id.clone(),
                         -f32::from(dy) / f32::from(row.size.height).max(1.),
-                    ));
+                    );
+                    position.gap = dy.max(px(0.));
+                    handle.0.borrow_mut().current = Some(position);
                 }
             });
         }
@@ -3015,6 +3083,7 @@ impl AgentChat {
             panel = panel.child(
                 composer
                     .style(self.composer_style)
+                    .appearance(self.composer_appearance)
                     .sending(self.sending)
                     .form(opacity, measure_bounds, submit, window, cx),
             );

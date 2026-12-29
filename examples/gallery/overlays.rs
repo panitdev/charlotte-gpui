@@ -1,7 +1,7 @@
 //! Local sample data based on Charlotte's SortAndSelect story.
 use charlotte_gpui::{
     AlertDialog, Button, ButtonSize, ButtonVariant, CellAlign, CheckState, Checkbox, ControlSize,
-    Dialog, DialogHandle, DialogStyle, DropdownMenu, Input, InputState, Label, MenuRow,
+    Dialog, DialogHandle, DialogStyle, DropdownMenu, Input, InputState, Label, MenuRow, MenuStyle,
     OverlayStack, Select, SortDirection, Switch, Table, TableColumn, TableRow, Theme,
 };
 use gpui::{
@@ -44,6 +44,8 @@ struct RunForm {
 
 impl Render for RunForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let status = self.status.clone();
+        let muted = self.theme.muted;
         let glyph = match self.status.as_ref() {
             "Done" => "✓",
             "Failed" => "!",
@@ -73,7 +75,13 @@ impl Render for RunForm {
                             .theme(self.theme)
                             .track_focus(&self.status_focus)
                             .aria_label("Status")
-                            .trigger(
+                            .style(MenuStyle {
+                                row_height: Some(px(40.)),
+                                text_weight: Some(FontWeight::MEDIUM),
+                                indicator_size: Some(px(16.)),
+                                ..Default::default()
+                            })
+                            .trigger_with(move |open| {
                                 div()
                                     .w_full()
                                     .flex()
@@ -81,11 +89,11 @@ impl Render for RunForm {
                                     .gap_2()
                                     .p_2()
                                     .rounded_md()
-                                    .bg(self.theme.muted)
+                                    .bg(muted)
                                     .child(glyph)
-                                    .child(self.status.clone())
-                                    .child(div().ml_auto().child("▾")),
-                            )
+                                    .child(status)
+                                    .child(div().ml_auto().child(if open { "▴" } else { "▾" }))
+                            })
                             .option_row("Running", MenuRow::new("Running").leading(|| "◷"))
                             .option_row("Done", MenuRow::new("Done").leading(|| "✓"))
                             .option_row("Failed", MenuRow::new("Failed").leading(|| "!"))
@@ -183,6 +191,8 @@ impl Overlays {
         let dialog = DialogHandle::default();
         let reveal = dialog.clone();
         Dialog::new("Add run")
+            .corner_radius(px(32.))
+            .squircle(true)
             .controlled(&dialog)
             .style(DialogStyle {
                 width: Some(px(480.)),
@@ -254,6 +264,14 @@ impl Overlays {
         let mut menu = DropdownMenu::new(("actions", id), stack.clone())
             .track_focus(&restore)
             .theme(t)
+            .style(MenuStyle {
+                min_width: Some(px(200.)),
+                max_width: Some(px(320.)),
+                align_end: true,
+                defer_pointer_highlight: true,
+                indicator_color: Some(t.muted_foreground),
+                ..Default::default()
+            })
             .label("Actions")
             .aria_label(format!("Actions for {} run", run.agent))
             .size(ButtonSize::Xs)

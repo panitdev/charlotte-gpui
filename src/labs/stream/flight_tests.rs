@@ -156,3 +156,52 @@ fn jump_returns_through_intermediate_frames_on_identical_polls_and_growth() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn restoring_a_gap_keeps_the_first_turn_still_when_the_next_expands() {
+    let handle = ChatScrollHandle::default();
+    let scroll = handle.clone();
+    let expanded = Rc::new(Cell::new(false));
+    let open = expanded.clone();
+    let first = Rc::new(Cell::new(None));
+    let seen = first.clone();
+    run(
+        move |_, _| {
+            Box::new(move |_, _| {
+                let first = first.clone();
+                AgentChat::new("chat", Theme::light())
+                    .height(200.)
+                    .scroll_handle(&scroll)
+                    .style(ChatStyle {
+                        insets: Some(px(8.).into()),
+                        row_gap: Some(px(0.)),
+                        ..Default::default()
+                    })
+                    .metadata(
+                        "first",
+                        div()
+                            .h(px(24.))
+                            .on_prepaint(move |b, _, _| first.set(Some(b))),
+                    )
+                    .metadata("next", div().h(px(if open.get() { 290. } else { 163. })))
+                    .into_any_element()
+            })
+        },
+        move |w, cx| {
+            cx.set_reduce_motion(true);
+            draw(w, cx);
+            let top = seen.get().unwrap().top();
+            let bookmark = handle.position_with_gap().unwrap();
+            let original = handle.position().unwrap();
+            assert_eq!(bookmark.fraction, 0.);
+            expanded.set(true);
+            handle.restore(bookmark);
+            draw(w, cx);
+            assert_eq!(seen.get().unwrap().top(), top);
+            handle.restore(original);
+            draw(w, cx);
+            assert_eq!(seen.get().unwrap().top(), top - px(5.));
+        },
+    );
+}

@@ -6,8 +6,9 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Bounds, BoxShadow, ElementId, Entity, FocusHandle, KeyDownEvent, MouseButton,
-    Pixels, Role, ScrollHandle, SharedString, Window, div, prelude::*, px, size,
+    AnyElement, App, AvailableSpace, Bounds, BoxShadow, ClickEvent, ElementId, Entity, FocusHandle,
+    FontWeight, Hsla, KeyDownEvent, MouseButton, Pixels, Role, ScrollHandle, SharedString, Window,
+    canvas, div, point, prelude::*, px, size,
 };
 
 use super::{Button, ButtonSize, ButtonVariant, ControlSize};
@@ -93,18 +94,53 @@ impl Entry {
         !self.row.disabled && !matches!(self.action, Action::Label)
     }
 
-    fn height(&self) -> Pixels {
-        px(if matches!(self.action, Action::Label) {
-            28.
-        } else if self.row.leading.is_some() {
-            36.
+    fn height(&self, style: &MenuStyle) -> Pixels {
+        if matches!(self.action, Action::Label) {
+            px(28.)
         } else {
-            32.
-        })
+            style
+                .row_height
+                .unwrap_or(px(if self.row.leading.is_some() { 36. } else { 32. }))
+        }
     }
 }
 
+/// Optional popup presentation shared by command menus and choice fields.
+/// Dimensions are logical pixels. The default preserves the native theme.
+#[derive(Clone, Debug, Default)]
+pub struct MenuStyle {
+    /// Replaces the 180 px floor. The trigger remains a minimum unless capped.
+    pub min_width: Option<Pixels>,
+    /// Takes precedence over both minimum widths. The viewport always wins.
+    pub max_width: Option<Pixels>,
+    /// Align right edges instead of left edges.
+    pub align_end: bool,
+    /// Horizontal shift and extra distance away from the trigger, after flipping.
+    pub anchor_offset: gpui::Point<Pixels>,
+    /// Minimum space to leave at the horizontal window edges (default 8).
+    pub edge_margin: Option<Pixels>,
+    /// Paint the border behind the panel, outside its layout.
+    pub overlay_border: bool,
+    /// Replace the large shadow. An empty list removes it.
+    pub shadows: Option<Vec<BoxShadow>>,
+    /// Leave rows inactive on pointer open until movement or keyboard navigation.
+    pub defer_pointer_highlight: bool,
+    /// Does not change the height of group headings.
+    pub row_height: Option<Pixels>,
+    pub font_family: Option<SharedString>,
+    pub text_size: Option<Pixels>,
+    pub text_weight: Option<FontWeight>,
+    pub line_height: Option<Pixels>,
+    pub secondary_size: Option<Pixels>,
+    pub heading_color: Option<Hsla>,
+    pub heading_line_height: Option<Pixels>,
+    /// Use a drawn dot or check of this size in place of the font glyph.
+    pub indicator_size: Option<Pixels>,
+    pub indicator_color: Option<Hsla>,
+}
+
 struct Menu {
+    style: MenuStyle,
     id: ElementId,
     stack: OverlayStack,
     theme: Theme,
@@ -120,6 +156,7 @@ impl Menu {
         Self {
             id: id.into(),
             stack,
+            style: Default::default(),
             theme: Theme::default(),
             focus: None,
             disabled: false,
@@ -150,6 +187,10 @@ impl DropdownMenu {
             variant: ButtonVariant::Outline,
             size: ButtonSize::Default,
         }
+    }
+    pub fn style(mut self, style: MenuStyle) -> Self {
+        self.menu.style = style;
+        self
     }
     pub fn theme(mut self, theme: Theme) -> Self {
         self.menu.theme = theme;
@@ -249,7 +290,7 @@ impl DropdownMenu {
 #[derive(IntoElement)]
 pub struct Select {
     menu: Menu,
-    trigger: Option<AnyElement>,
+    trigger: Option<Box<dyn FnOnce(bool) -> AnyElement>>,
     value: Option<SharedString>,
     default_value: Option<SharedString>,
     placeholder: Option<SharedString>,
@@ -270,6 +311,10 @@ impl Select {
             size: ControlSize::Default,
             invalid: false,
         }
+    }
+    pub fn style(mut self, style: MenuStyle) -> Self {
+        self.menu.style = style;
+        self
     }
     pub fn theme(mut self, theme: Theme) -> Self {
         self.menu.theme = theme;
@@ -297,8 +342,16 @@ impl Select {
     }
     /// Replace the entire field, including its arrow. Supply non-interactive
     /// content reflecting the current value. Select owns focus and activation.
-    pub fn trigger(mut self, element: impl IntoElement) -> Self {
-        self.trigger = Some(element.into_any_element());
+    pub fn trigger(self, element: impl IntoElement) -> Self {
+        let child = element.into_any_element();
+        self.trigger_with(move |_| child)
+    }
+    /// Build custom content each render with the current expanded state.
+    pub fn trigger_with<E: IntoElement>(
+        mut self,
+        render: impl FnOnce(bool) -> E + 'static,
+    ) -> Self {
+        self.trigger = Some(Box::new(move |open| render(open).into_any_element()));
         self
     }
     /// Name the control separately from its selected value.
@@ -489,7 +542,9 @@ impl Trigger {
                     .track_focus(&self.focus)
                     .cursor_pointer()
                     .focus_visible(move |s| s.shadow(vec![t.focus_ring(false)]))
-                    .on_click(move |_, w, cx| click.open(false, w, cx))
+                    .on_click(move |event, w, cx| {
+                        click.open(false, !matches!(event, ClickEvent::Keyboard(_)), w, cx)
+                    })
             })
             .child(if self.select {
                 measured(child, menu.observer.as_ref(), Part::SelectValue)
@@ -521,14 +576,14 @@ impl Trigger {
                 if !stroke.modifiers.modified() && matches!(stroke.key.as_str(), "down" | "up") {
                     cx.stop_propagation();
                     window.prevent_default();
-                    self.open(stroke.key == "up", window, cx);
+                    self.open(stroke.key == "up", false, window, cx);
                 }
             })
             .child(child)
             .into_any_element()
     }
 
-    fn open(self: &Rc<Self>, backwards: bool, window: &mut Window, cx: &mut App) {
+    fn open(self: &Rc<Self>, backwards: bool, pointer: bool, window: &mut Window, cx: &mut App) {
         if self.menu.disabled
             || self
                 .menu
@@ -552,6 +607,9 @@ impl Trigger {
         let scroll = ScrollHandle::new();
         if let Some(i) = nav.active {
             scroll.scroll_to_item(i);
+        }
+        if pointer && self.menu.style.defer_pointer_highlight {
+            nav.active = None;
         }
         let popup = Rc::new(Popup {
             state: self.state.clone(),
@@ -607,7 +665,9 @@ impl RenderOnce for DropdownMenu {
                     "▾"
                 })
             })
-            .on_click(move |_, window, cx| click.open(false, window, cx));
+            .on_click(move |event, window, cx| {
+                click.open(false, !matches!(event, ClickEvent::Keyboard(_)), window, cx)
+            });
         trigger.wrap(button, cx)
     }
 }
@@ -633,10 +693,10 @@ impl RenderOnce for Select {
             },
             |item| item.row.label.clone(),
         );
-        if let Some(child) = self.trigger {
-            return trigger.custom(child, label, window, cx);
-        }
         let expanded = trigger.expanded(window, cx);
+        if let Some(render) = self.trigger {
+            return trigger.custom(render(expanded), label, window, cx);
+        }
         let active = expanded || trigger.focus.is_focused(window);
         let tint = if active { t.primary } else { t.destructive };
         let click = trigger.clone();
@@ -705,7 +765,9 @@ impl RenderOnce for Select {
                 .tab_index(0)
                 .track_focus(&trigger.focus)
                 .cursor_pointer()
-                .on_click(move |_, window, cx| click.open(false, window, cx))
+                .on_click(move |event, window, cx| {
+                    click.open(false, !matches!(event, ClickEvent::Keyboard(_)), window, cx)
+                })
             });
         trigger.wrap(button, cx)
     }
@@ -822,43 +884,89 @@ impl Popup {
         let select = trigger.select;
         let t = menu.theme;
         let anchor = trigger.state.read(cx).anchor;
-        let bounds = place_popup(
-            anchor,
-            size(
-                anchor.size.width.max(px(180.)),
-                menu.entries
-                    .iter()
-                    .fold(px(10.), |h, entry| h + entry.height()),
-            ),
-            window.viewport_size(),
-        );
+        let style = &menu.style;
+        let viewport = window.viewport_size();
+        let margin = style
+            .edge_margin
+            .unwrap_or(px(8.))
+            .clamp(px(0.), viewport.width / 2.);
+        let available = viewport.width - margin * 2.;
+        let max = style
+            .max_width
+            .unwrap_or(available)
+            .clamp(px(0.), available);
+        let min = anchor
+            .size
+            .width
+            .max(style.min_width.unwrap_or(px(180.)))
+            .min(max);
+        let max = if select { min } else { max };
+        let align_end = style.align_end;
+        let offset = style.anchor_offset;
+        let overlay = style.overlay_border;
+        let mut target = anchor;
+        target.origin.y -= offset.y;
+        target.size.height += offset.y * 2.;
+        let height = menu
+            .entries
+            .iter()
+            .fold(px(if overlay { 8. } else { 10. }), |h, e| {
+                h + e.height(style)
+            });
+        let bounds = place_popup(target, size(min, height), viewport);
         let active = self.nav.read(cx).active;
         let p = transition.progress(window, cx);
-        let dy = if bounds.top() >= anchor.bottom() {
-            px(-12.)
-        } else {
-            px(12.)
+        let origin = move |width: Pixels, amount: f32| {
+            let left = if align_end {
+                anchor.right() - width
+            } else {
+                anchor.left()
+            };
+            let x = (left + offset.x).clamp(margin, (viewport.width - margin - width).max(margin));
+            let dx = (anchor.center().x - x - width / 2.) * 0.1;
+            let dy = if bounds.top() >= anchor.bottom() {
+                px(-12.)
+            } else {
+                px(12.)
+            };
+            point(x + dx * (1. - amount), bounds.top() + dy * (1. - amount))
         };
-        let dx = (anchor.center().x - bounds.center().x) * 0.1;
+        let font = style.font_family.clone();
+        let text_size = style.text_size.unwrap_or(px(14.));
+        let text_weight = style.text_weight;
+        let line_height = style.line_height;
+        let paint_panel = move |el: gpui::Div, shadows: &Option<Vec<BoxShadow>>| {
+            let panel = el.border_1().border_color(t.border).bg(t.popover);
+            match shadows {
+                Some(shadows) => panel.shadow(shadows.clone()),
+                None => panel.shadow_lg(),
+            }
+        };
+        let shadows = style.shadows.clone();
         let surface = move |amount: f32| {
             div()
-                .absolute()
-                .left(bounds.left() + dx * (1. - amount))
-                .top(bounds.top() + dy * (1. - amount))
-                .w(bounds.size.width)
+                .relative()
+                .min_w(min)
+                .max_w(max)
                 .h(bounds.size.height)
                 .opacity(amount)
                 .flex()
                 .flex_col()
-                .p(px(4.))
                 .rounded(px(theme::RADIUS_LG))
-                .border_1()
-                .border_color(t.border)
-                .shadow_lg()
-                .bg(t.popover)
+                .when(!overlay, |el| paint_panel(el.p(px(4.)), &shadows))
                 .text_color(t.popover_foreground)
-                .text_size(px(14.))
                 .font(theme::sans())
+                .when_some(font.clone(), |el, name| el.font_family(name))
+                .text_size(text_size)
+                .when_some(text_weight, |el, weight| el.font_weight(weight))
+                .when_some(line_height, |el, height| el.line_height(height))
+        };
+        let shadows = style.shadows.clone();
+        let skin = move || {
+            div().absolute().inset_0().child(paint_panel(
+                div().absolute().inset_0().rounded(px(theme::RADIUS_LG)),
+                &shadows,
+            ))
         };
         // Exit frames keep text and checks, never application elements or callbacks.
         struct RowPreview {
@@ -875,17 +983,83 @@ impl Popup {
             .map(|e| RowPreview {
                 label: e.row.label.clone(),
                 secondary: e.row.secondary.clone(),
-                height: e.height(),
+                height: e.height(style),
                 disabled: e.row.disabled,
                 selected: e.matches(trigger.selected.as_ref()),
                 role: e.role(),
             })
             .collect();
 
-        let row = move |i: usize, data: &RowPreview, leading: Option<AnyElement>| {
+        let secondary_size = style.secondary_size.unwrap_or(px(12.));
+        let heading_color = style.heading_color;
+        let heading_line = style.heading_line_height;
+        let indicator_size = style.indicator_size;
+        let indicator_color = style.indicator_color;
+        let row = move |i: usize,
+                        data: &RowPreview,
+                        leading: Option<AnyElement>,
+                        observer: Option<&BoundsObserver>| {
             let check = matches!(data.role, Role::MenuItemRadio | Role::MenuItemCheckBox);
             let rich = leading.is_some() || data.secondary.is_some() || check;
+            let custom_check =
+                select && indicator_size.is_some() && data.role == Role::ListBoxOption;
+            let mark = || {
+                let radio = data.role == Role::MenuItemRadio;
+                let color = indicator_color.unwrap_or(if active == Some(i) {
+                    t.accent_foreground
+                } else {
+                    t.popover_foreground
+                });
+                let glyph = if let Some(side) = indicator_size {
+                    if radio {
+                        div().size(side).rounded_full().bg(color).into_any_element()
+                    } else {
+                        canvas(
+                            |_, _, _| (),
+                            move |b, _, w, _| {
+                                let at = |x: f32, y: f32| {
+                                    b.origin + point(side * (x / 24.), side * (y / 24.))
+                                };
+                                let mut path = gpui::PathBuilder::stroke(side / 12.);
+                                path.move_to(at(4., 12.));
+                                path.line_to(at(9., 17.));
+                                path.line_to(at(20., 6.));
+                                if let Ok(path) = path.build() {
+                                    w.paint_path(path, color);
+                                }
+                            },
+                        )
+                        .size(side)
+                        .into_any_element()
+                    }
+                } else {
+                    div()
+                        .when_some(indicator_color, |el, color| el.text_color(color))
+                        .child(if radio { "●" } else { "✓" })
+                        .into_any_element()
+                };
+                measured(glyph, observer, Part::MenuIndicator(i))
+            };
+            let value = div()
+                .flex()
+                .items_center()
+                .min_w_0()
+                .gap(px(8.))
+                .children(leading)
+                .child(div().truncate().child(data.label.clone()))
+                .when_some(data.secondary.clone(), |el, detail| {
+                    el.child(measured(
+                        div()
+                            .truncate()
+                            .text_size(secondary_size)
+                            .text_color(t.muted_foreground)
+                            .child(detail),
+                        observer,
+                        Part::MenuSecondary(i),
+                    ))
+                });
             div()
+                .relative()
                 .flex()
                 .items_center()
                 .when(!rich, |el| el.justify_between())
@@ -893,40 +1067,48 @@ impl Popup {
                 .flex_none()
                 .h(data.height)
                 .px(px(8.))
-                .rounded(px(theme::RADIUS_MD))
+                .when(data.role != Role::Label || !overlay, |el| {
+                    el.rounded(px(theme::RADIUS_MD))
+                })
                 .when(active == Some(i), |el| {
                     el.bg(t.accent).text_color(t.accent_foreground)
                 })
                 .when(data.disabled, |el| el.opacity(0.5))
                 .when(data.role == Role::Label, |el| {
-                    el.text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM)
+                    el.text_size(px(12.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .when_some(heading_color, |el, c| el.text_color(c))
+                        .when_some(heading_line, |el, h| el.line_height(h))
                 })
                 .when(check, |el| {
-                    let mark = if data.role == Role::MenuItemRadio {
-                        "●"
-                    } else {
-                        "✓"
-                    };
                     el.child(
                         div()
-                            .w(px(16.))
+                            .w(indicator_size.unwrap_or_default().max(px(16.)))
                             .flex_none()
-                            .when(data.selected, |d| d.child(mark)),
+                            .when(indicator_size.is_some(), |d| {
+                                d.flex().items_center().justify_center()
+                            })
+                            .when(data.selected, |d| d.child(mark())),
                     )
                 })
-                .children(leading)
-                .child(div().truncate().child(data.label.clone()))
-                .when_some(data.secondary.clone(), |el, detail| {
-                    el.child(
-                        div()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(t.muted_foreground)
-                            .child(detail),
-                    )
+                .when(custom_check, |el| {
+                    el.pr(px(16.) + indicator_size.unwrap())
+                        .when(data.selected, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .right(px(8.))
+                                    .top_0()
+                                    .bottom_0()
+                                    .flex()
+                                    .items_center()
+                                    .child(mark()),
+                            )
+                        })
                 })
-                .when(data.selected && !check, |el| {
-                    el.when(rich, |el| el.child(div().flex_1())).child("✓")
+                .child(measured(value, observer, Part::MenuValue(i)))
+                .when(data.selected && !check && !custom_check, |el| {
+                    el.when(rich, |el| el.child(div().flex_1())).child(mark())
                 })
         };
         let rows = menu
@@ -937,45 +1119,119 @@ impl Popup {
             .map(|(i, (entry, data))| {
                 let click = self.clone();
                 let hover = self.nav.clone();
-                let element = row(i, data, entry.row.leading.as_ref().map(|make| make()))
-                    .id(i)
-                    .role(data.role)
-                    .aria_label(data.label.clone())
-                    .when_some(data.secondary.clone(), |el, text| el.aria_description(text))
-                    .when(data.role == Role::ListBoxOption, |el| {
-                        el.aria_selected(data.selected)
+                let element = row(
+                    i,
+                    data,
+                    entry.row.leading.as_ref().map(|make| make()),
+                    menu.observer.as_ref(),
+                )
+                .id(i)
+                .role(data.role)
+                .aria_label(data.label.clone())
+                .when_some(data.secondary.clone(), |el, text| el.aria_description(text))
+                .when(data.role == Role::ListBoxOption, |el| {
+                    el.aria_selected(data.selected)
+                })
+                .when(
+                    matches!(data.role, Role::MenuItemRadio | Role::MenuItemCheckBox),
+                    |el| el.aria_toggled(data.selected.into()),
+                )
+                .when(active == Some(i), |el| el.aria_active_descendant())
+                .when(entry.enabled(), |el| {
+                    el.on_mouse_move(move |_, window, cx| {
+                        if hover.read(cx).active != Some(i) {
+                            hover.update(cx, |nav, _| nav.active = Some(i));
+                            window.refresh();
+                        }
                     })
-                    .when(
-                        matches!(data.role, Role::MenuItemRadio | Role::MenuItemCheckBox),
-                        |el| el.aria_toggled(data.selected.into()),
-                    )
-                    .when(active == Some(i), |el| el.aria_active_descendant())
-                    .when(entry.enabled(), |el| {
-                        el.on_mouse_move(move |_, window, cx| {
-                            if hover.read(cx).active != Some(i) {
-                                hover.update(cx, |nav, _| nav.active = Some(i));
-                                window.refresh();
-                            }
-                        })
-                        .on_click(move |_, window, cx| click.activate(i, window, cx))
-                    });
+                    .on_click(move |_, window, cx| click.activate(i, window, cx))
+                });
                 let part = match data.role {
                     Role::Label => Part::MenuLabel(i),
                     Role::ListBoxOption => Part::SelectItem(i),
                     _ => Part::MenuItem(i),
                 };
-                measured(element, menu.observer.as_ref(), part)
+                let item = measured(element, menu.observer.as_ref(), part);
+                if active == Some(i) {
+                    measured(item, menu.observer.as_ref(), Part::MenuHighlight(i))
+                } else {
+                    item
+                }
             });
-        let popup = surface(p)
-            .id((menu.id.clone(), "popup"))
-            .role(if select { Role::ListBox } else { Role::Menu })
-            .occlude()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .children(rows);
+        let popup = surface(p).occlude();
+        let role = if select { Role::ListBox } else { Role::Menu };
+        let id = (menu.id.clone(), "popup");
+        let mut popup = if overlay {
+            let group = div()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .id(id)
+                .role(role)
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .children(rows);
+            let rows = if labels.iter().all(|e| e.role == Role::MenuItemRadio) {
+                measured(group, menu.observer.as_ref(), Part::MenuRadioGroup)
+            } else {
+                group.into_any_element()
+            };
+            popup
+                .child(measured(skin(), menu.observer.as_ref(), Part::MenuSkin))
+                .child(measured(
+                    div().flex().flex_col().min_h_0().p(px(4.)).child(rows),
+                    menu.observer.as_ref(),
+                    Part::MenuPanel,
+                ))
+                .into_any_element()
+        } else {
+            popup
+                .id(id)
+                .role(role)
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .children(rows)
+                .into_any_element()
+        };
+        popup = measured(
+            popup,
+            menu.observer.as_ref(),
+            if select {
+                Part::SelectSurface
+            } else {
+                Part::MenuSurface
+            },
+        );
+        // Lay out the real rows once at max-content width, including arbitrary
+        // leading elements. Constrain before placing so edge clamping uses the
+        // final width. Keep that width during exit without retaining callbacks.
+        let width = Rc::new(std::cell::Cell::new(min));
+        let measured_width = width.clone();
+        let placed = canvas(
+            move |_, window, cx| {
+                let size = popup.layout_as_root(
+                    size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                    window,
+                    cx,
+                );
+                measured_width.set(size.width);
+                popup.prepaint_at(origin(size.width, p), window, cx);
+                popup
+            },
+            |_, mut popup, window, cx| popup.paint(window, cx),
+        )
+        .absolute()
+        .inset_0();
         let scroll = self.scroll.clone();
         transition.record(move |remaining| {
-            surface(remaining * p)
+            let amount = remaining * p;
+            let pos = origin(width.get(), amount);
+            surface(amount)
+                .absolute()
+                .left(pos.x)
+                .top(pos.y)
+                .w(width.get())
+                .when(overlay, |el| el.child(skin()).p(px(4.)))
                 .overflow_hidden()
                 .child(
                     div()
@@ -986,7 +1242,7 @@ impl Popup {
                             labels
                                 .iter()
                                 .enumerate()
-                                .map(|(i, data)| row(i, data, None)),
+                                .map(|(i, data)| row(i, data, None, None)),
                         ),
                 )
                 .into_any_element()
@@ -1004,15 +1260,7 @@ impl Popup {
                     stack.close(window, cx);
                 },
             ))
-            .child(measured(
-                popup,
-                menu.observer.as_ref(),
-                if select {
-                    Part::SelectSurface
-                } else {
-                    Part::MenuSurface
-                },
-            ))
+            .child(placed)
             .into_any_element()
     }
 }
@@ -1109,6 +1357,8 @@ mod tests {
         let selected = Rc::new(std::cell::RefCell::new(None));
         let read_focus = focus.clone();
         let read_selection = selected.clone();
+        let expanded = Rc::new(std::cell::Cell::new(false));
+        let read_expanded = expanded.clone();
         let bounds = Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()));
         let measured = bounds.clone();
         let observer = BoundsObserver::new(move |part, rect| {
@@ -1128,6 +1378,7 @@ mod tests {
                     .clone();
                 Box::new(move |_, _| {
                     let result = selected.clone();
+                    let expanded = expanded.clone();
                     div()
                         .size_full()
                         .child(
@@ -1135,7 +1386,10 @@ mod tests {
                                 .track_focus(&handle)
                                 .observe_bounds(&observer)
                                 .aria_label("Language")
-                                .trigger(div().child("Choose"))
+                                .trigger_with(move |open| {
+                                    expanded.set(open);
+                                    div().child("Choose")
+                                })
                                 .group_label("Languages")
                                 .option_row("ko", MenuRow::new("한국어").leading(|| "K"))
                                 .on_change(move |value, _, _| *result.borrow_mut() = Some(value)),
@@ -1150,6 +1404,7 @@ mod tests {
                 key(w, cx, "enter");
                 draw(w, cx);
                 {
+                    assert!(read_expanded.get());
                     let parts = bounds.borrow();
                     assert!(parts[&Part::SelectValue].size.width > px(0.));
                     assert_eq!(parts[&Part::SelectSurface].size.height, px(74.));
@@ -1158,8 +1413,185 @@ mod tests {
                 }
                 key(w, cx, "enter");
                 draw(w, cx);
+                assert!(!read_expanded.get());
                 assert_eq!(read_selection.borrow().as_deref(), Some("ko"));
                 assert!(handle.is_focused(w));
+            },
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a Linux display"]
+    fn dropdown_fits_the_widest_complete_row() {
+        let width = Rc::new(std::cell::Cell::new(px(0.)));
+        let read = width.clone();
+        let observer = BoundsObserver::new(move |part, bounds| {
+            if part == Part::MenuSurface {
+                width.set(bounds.size.width);
+            }
+        });
+        let focus = Rc::new(std::cell::OnceCell::new());
+        let handle = focus.clone();
+        run(
+            move |w, cx| {
+                let (host, stack) = crate::OverlayHost::new(w, cx);
+                let focus = focus
+                    .get_or_init(|| cx.focus_handle().tab_stop(true))
+                    .clone();
+                Box::new(move |_, _| {
+                    div()
+                        .size_full()
+                        .flex()
+                        .child(
+                            DropdownMenu::new("files", stack.clone())
+                                .track_focus(&focus)
+                                .observe_bounds(&observer)
+                                .item("New", |_, _| {})
+                                .radio_item(
+                                    MenuRow::new("Document")
+                                        .leading(|| div().size(px(48.)))
+                                        .secondary("Recently modified"),
+                                    true,
+                                    |_, _| {},
+                                ),
+                        )
+                        .child(host.clone())
+                        .into_any_element()
+                })
+            },
+            move |w, cx| {
+                handle.get().unwrap().focus(w, cx);
+                key(w, cx, "down");
+                draw(w, cx);
+                let width = |text: &'static str, size| {
+                    let style = gpui::TextStyle {
+                        font_family: theme::sans().family,
+                        ..Default::default()
+                    };
+                    w.text_system()
+                        .shape_line(text.into(), px(size), &[style.to_run(text.len())], None)
+                        .width
+                };
+                // Border + padding, row insets, indicator, leading and three gaps.
+                let expected = px(10. + 16. + 16. + 48. + 24.)
+                    + width("Document", 14.)
+                    + width("Recently modified", 12.);
+                assert!(
+                    (read.get() - expected).abs() <= px(2.),
+                    "actual {:?}, expected {:?}",
+                    read.get(),
+                    expected
+                );
+            },
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a Linux display"]
+    fn pointer_open_defers_highlighting_but_keys_choose_a_row() {
+        use gpui::{MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
+        let parts = Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()));
+        let measured = parts.clone();
+        let observer = BoundsObserver::new(move |part, bounds| {
+            measured.borrow_mut().insert(part, bounds);
+        });
+        run(
+            move |w, cx| {
+                cx.set_reduce_motion(true);
+                let (host, stack) = crate::OverlayHost::new(w, cx);
+                Box::new(move |_, _| {
+                    div()
+                        .size_full()
+                        .flex()
+                        .items_start()
+                        .child(
+                            DropdownMenu::new("commands", stack.clone())
+                                .style(MenuStyle {
+                                    min_width: Some(px(120.)),
+                                    max_width: Some(px(160.)),
+                                    row_height: Some(px(40.)),
+                                    indicator_size: Some(px(10.)),
+                                    overlay_border: true,
+                                    anchor_offset: point(px(20.), px(6.)),
+                                    defer_pointer_highlight: true,
+                                    ..Default::default()
+                                })
+                                .trigger(div().size(px(40.)))
+                                .aria_label("View")
+                                .observe_bounds(&observer)
+                                .radio_item(MenuRow::new("List"), false, |_, _| {})
+                                .radio_item(
+                                    MenuRow::new("Detailed view with metadata"),
+                                    true,
+                                    |_, _| {},
+                                ),
+                        )
+                        .child(host.clone())
+                        .into_any_element()
+                })
+            },
+            move |w, cx| {
+                let position = point(px(10.), px(10.));
+                w.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        position,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                w.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        position,
+                        button: MouseButton::Left,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                draw(w, cx);
+                {
+                    let rows = parts.borrow();
+                    let popup = rows[&Part::MenuSurface];
+                    assert_eq!(popup.origin, point(px(20.), px(50.)));
+                    assert_eq!(popup.size, size(px(160.), px(88.)));
+                    assert_eq!(rows[&Part::MenuIndicator(1)].size.width, px(10.));
+                    assert!(
+                        !rows
+                            .keys()
+                            .any(|part| matches!(part, Part::MenuHighlight(_)))
+                    );
+                }
+                key(w, cx, "down");
+                draw(w, cx);
+                assert!(parts.borrow().contains_key(&Part::MenuHighlight(0)));
+                key(w, cx, "escape");
+                draw(w, cx);
+                parts.borrow_mut().clear();
+                key(w, cx, "enter");
+                draw(w, cx);
+                assert!(parts.borrow().contains_key(&Part::MenuHighlight(1)));
+                let position = parts.borrow()[&Part::MenuItem(0)].center();
+                parts.borrow_mut().clear();
+                w.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                draw(w, cx);
+                assert!(parts.borrow().contains_key(&Part::MenuHighlight(0)));
             },
         );
     }

@@ -16,8 +16,8 @@ pub mod theme;
 pub use components::{
     AlertDialog, Button, ButtonSize, ButtonStyle, ButtonVariant, Card, CardHeader, CellAlign,
     CheckState, Checkbox, ControlSize, Dialog, DialogHandle, DialogStyle, DropdownMenu, Input,
-    Label, MenuRow, Select, SortDirection, Switch, Table, TableColumn, TableDensity, TableRow,
-    TableVariant, Textarea,
+    Label, MenuRow, MenuStyle, Select, SortDirection, Switch, Table, TableColumn, TableDensity,
+    TableRow, TableVariant, Textarea,
 };
 pub use overlay::{OverlayHost, OverlayStack};
 pub use text::{InputState, TextEvent, TextareaState};

@@ -11,6 +11,16 @@ use std::rc::Rc;
 #[non_exhaustive]
 pub enum Part {
     MenuSurface,
+    /// Separate background and scrolling content when using an overlay border.
+    MenuSkin,
+    MenuPanel,
+    /// Viewport of a panel containing only radio choices.
+    MenuRadioGroup,
+    /// Shared by menus and selects. Highlight is reported before the active row.
+    MenuHighlight(usize),
+    MenuValue(usize),
+    MenuSecondary(usize),
+    MenuIndicator(usize),
     MenuItem(usize),
     MenuLabel(usize),
     SelectSurface,
@@ -30,6 +40,17 @@ pub enum Part {
     Editor,
     #[cfg(feature = "labs")]
     Send,
+    /// Row containing a user prompt, excluding the gap above it.
+    #[cfg(feature = "labs")]
+    PromptGroup(ElementId),
+    /// Inner form, without the optional leading element or outer frame.
+    #[cfg(feature = "labs")]
+    ComposerForm,
+    /// Text area with requested padding, excluding native overflow insets.
+    #[cfg(feature = "labs")]
+    EditorContent,
+    #[cfg(feature = "labs")]
+    SendIcon,
 }
 
 /// Receives the full border box in logical window pixels during paint, before

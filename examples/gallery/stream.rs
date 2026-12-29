@@ -4,7 +4,7 @@ use charlotte_gpui::{
     TextareaState, Theme,
     labs::{
         AgentChat, AgentReply, AgentRun, AgentStep, AgentStepState, BubbleStyle, ChatComposer,
-        ChatStyle, ComposerStyle, StreamText,
+        ChatStyle, ComposerAppearance, ComposerStyle, StreamText,
     },
 };
 use gpui::{Context, Entity, FontWeight, SharedString, Task, Window, div, prelude::*, px};
@@ -37,7 +37,6 @@ impl Stream {
             TextareaState::builder()
                 .max_rows(8)
                 .default_value(PREVIEW)
-                .placeholder("Message the agent")
                 .build(window, cx)
         });
         cx.observe(&draft, |_, _, cx| cx.notify()).detach();
@@ -204,6 +203,12 @@ impl Render for Stream {
             )
             .leading(div().rounded_full().bg(t.muted).px_3().py_2().child("Docs"))
             .composer_style(style)
+            .composer_appearance(ComposerAppearance {
+                placeholder: Some(("Message the agent".into(), t.muted_foreground)),
+                focus_offset: px(-1.),
+                send_shadows: Some(vec![]),
+                ..Default::default()
+            })
             .composer(&self.draft, move |text, _, cx| {
                 let _ = view.update(cx, |this, cx| this.enqueue(text, true, cx));
             });

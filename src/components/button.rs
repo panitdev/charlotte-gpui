@@ -111,6 +111,7 @@ pub struct Button {
     variant: ButtonVariant,
     size: ButtonSize,
     style: ButtonStyle,
+    shadows: Option<Vec<gpui::BoxShadow>>,
     label: Option<SharedString>,
     aria_label: Option<SharedString>,
     icon: Option<AnyElement>,
@@ -140,6 +141,7 @@ impl Button {
             variant: ButtonVariant::Default,
             size: ButtonSize::Default,
             style: ButtonStyle::default(),
+            shadows: None,
             label: None,
             aria_label: None,
             icon: None,
@@ -170,6 +172,13 @@ impl Button {
     }
     pub fn style(mut self, style: ButtonStyle) -> Self {
         self.style = style;
+        self
+    }
+
+    /// Replace the variant's drop shadows. Accepts both inset and outer
+    /// shadows. An empty list removes them. Keyboard focus keeps its ring.
+    pub fn shadows(mut self, shadows: Vec<gpui::BoxShadow>) -> Self {
+        self.shadows = Some(shadows);
         self
     }
 
@@ -516,20 +525,23 @@ impl RenderOnce for Button {
             .child(clip);
 
         root = match variant {
-            ButtonVariant::Default | ButtonVariant::Destructive => {
-                root.shadow(vec![theme::shadow(0.1)])
+            ButtonVariant::Outline => {
+                root.when(border, |el| el.border_1())
+                    .border_color(if hover {
+                        theme.foreground.opacity(0.3)
+                    } else {
+                        theme.border
+                    })
             }
-            ButtonVariant::Outline => root
-                .when(border, |el| el.border_1())
-                .border_color(if hover {
-                    theme.foreground.opacity(0.3)
-                } else {
-                    theme.border
-                })
-                .shadow(vec![theme::shadow(0.04)]),
             ButtonVariant::Link if hover => root.underline(),
             _ => root,
         };
+        let shadows = self.shadows.unwrap_or_else(|| match variant {
+            ButtonVariant::Default | ButtonVariant::Destructive => vec![theme::shadow(0.1)],
+            ButtonVariant::Outline => vec![theme::shadow(0.04)],
+            _ => Vec::new(),
+        });
+        root = root.shadow(shadows);
         if !enabled {
             // Keep the dispatch path until Tab leaves a newly disabled control.
             return root
@@ -715,6 +727,10 @@ mod style_tests {
                 true
             )
         );
+        assert!(button.shadows.is_none());
+        let shadow = gpui::BoxShadow::new(px(0.), px(1.), white()).inset();
+        let button = button.shadows(vec![shadow.clone()]);
+        assert_eq!(button.shadows.as_deref(), Some([shadow].as_slice()));
         let button = button.style(ButtonStyle {
             borderless: true,
             height: Some(px(38.)),

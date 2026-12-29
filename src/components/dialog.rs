@@ -152,9 +152,93 @@ impl DialogHandle {
     }
 }
 
+#[derive(Clone, Default)]
+struct Panel {
+    shadows: Option<Vec<gpui::BoxShadow>>,
+    radius: Option<Pixels>,
+    squircle: bool,
+}
+
+impl Panel {
+    fn style<E: Styled + ParentElement>(&self, panel: E, sheet: bool, theme: Theme) -> E {
+        let radius = self
+            .radius
+            .unwrap_or(px(if sheet { theme::RADIUS_XL } else { 24. }));
+        let panel = match &self.shadows {
+            Some(shadows) => panel.shadow(shadows.clone()),
+            None => panel.shadow_lg(),
+        }
+        .border_1();
+        let panel = if sheet {
+            panel.rounded_tl(radius).rounded_tr(radius)
+        } else {
+            panel.rounded(radius)
+        };
+        if !self.squircle || radius == px(0.) {
+            return panel.bg(theme.background).border_color(theme.border);
+        }
+        // The border still participates in layout. Draw both layers on the
+        // border box, including on the non-interactive closing preview.
+        panel.border_color(gpui::transparent_black()).child(
+            gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, w, _| {
+                    for (inset, color) in [(px(0.), theme.border), (px(1.), theme.background)] {
+                        let b = bounds.inset(inset);
+                        if b.size.width <= px(0.) || b.size.height <= px(0.) {
+                            continue;
+                        }
+                        let r = (radius - inset)
+                            .max(px(0.))
+                            .min(b.size.width / 2.)
+                            .min(b.size.height / 2.);
+                        let mut path = gpui::PathBuilder::fill();
+                        path.move_to(gpui::point(b.left() + r, b.top()));
+                        for (x, y, corner) in [
+                            (b.right() - r, b.top() + r, 0),
+                            (b.right() - r, b.bottom() - r, 1),
+                            (b.left() + r, b.bottom() - r, 2),
+                            (b.left() + r, b.top() + r, 3),
+                        ] {
+                            if sheet && matches!(corner, 1 | 2) {
+                                path.line_to(gpui::point(
+                                    if corner == 1 { b.right() } else { b.left() },
+                                    b.bottom(),
+                                ));
+                                continue;
+                            }
+                            // CSS squircle is a fourth-power superellipse.
+                            // Normalize points on the diagonal to x⁴ + y⁴ = 1.
+                            for step in 0..=24 {
+                                let t = step as f32 / 24.;
+                                let scale = (t.powi(4) + (1. - t).powi(4)).sqrt().sqrt();
+                                let (u, v) = (r * (t / scale), r * ((1. - t) / scale));
+                                let (dx, dy) = match corner {
+                                    0 => (u, -v),
+                                    1 => (v, u),
+                                    2 => (-u, v),
+                                    _ => (-v, -u),
+                                };
+                                path.line_to(gpui::point(x + dx, y + dy));
+                            }
+                        }
+                        path.close();
+                        if let Ok(path) = path.build() {
+                            w.paint_path(path, color);
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset(px(-1.)),
+        )
+    }
+}
+
 pub struct Modal<const ALERT: bool> {
     title: SharedString,
     style: DialogStyle,
+    panel: Panel,
     control: Option<DialogHandle>,
     observer: Option<BoundsObserver>,
     heading: Option<Box<Body>>,
@@ -218,6 +302,7 @@ impl<const ALERT: bool> Modal<ALERT> {
         Self {
             title: title.into(),
             style: Default::default(),
+            panel: Default::default(),
             control: None,
             observer: None,
             heading: None,
@@ -237,6 +322,21 @@ impl<const ALERT: bool> Modal<ALERT> {
 
     pub fn controlled(mut self, handle: &DialogHandle) -> Self {
         self.control = Some(handle.clone());
+        self
+    }
+    /// Replace the large drop shadow. An empty list removes it.
+    pub fn shadows(mut self, shadows: Vec<gpui::BoxShadow>) -> Self {
+        self.panel.shadows = Some(shadows);
+        self
+    }
+    /// Set the corner extent. Bottom sheets retain square lower corners.
+    pub fn corner_radius(mut self, radius: Pixels) -> Self {
+        self.panel.radius = Some(radius.max(px(0.)));
+        self
+    }
+    /// Paint fourth-power superellipse corners instead of circular arcs.
+    pub fn squircle(mut self, enabled: bool) -> Self {
+        self.panel.squircle = enabled;
         self
     }
     pub fn style(mut self, style: DialogStyle) -> Self {
@@ -391,6 +491,7 @@ impl<const ALERT: bool> Modal<ALERT> {
                 let error = control.as_ref().and_then(|c| c.0.error.borrow().clone());
                 let observer = self.observer.as_ref();
                 let style = self.style;
+                let preview_panel = self.panel.clone();
                 let position = if sheet {
                     gpui::Point::default()
                 } else {
@@ -556,17 +657,9 @@ impl<const ALERT: bool> Modal<ALERT> {
                                         .h(bounds.size.height)
                                         .opacity(alpha)
                                         .overflow_hidden()
-                                        .bg(theme.background)
+                                        .map(|el| preview_panel.style(el, sheet, theme))
                                         .text_color(theme.foreground)
-                                        .shadow_lg()
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .when(sheet, |el| {
-                                            el.rounded_tl(px(theme::RADIUS_XL))
-                                                .rounded_tr(px(theme::RADIUS_XL))
-                                                .text_center()
-                                        })
-                                        .when(!sheet, |el| el.rounded(px(24.)))
+                                        .when(sheet, |el| el.text_center())
                                         .flex()
                                         .flex_col()
                                         .justify_between()
@@ -613,17 +706,9 @@ impl<const ALERT: bool> Modal<ALERT> {
                     })
                     .w(width)
                     .max_h(window.viewport_size().height * 0.9)
-                    .bg(self.theme.background)
+                    .map(|el| self.panel.style(el, sheet, theme))
                     .text_color(self.theme.foreground)
                     .font(theme::sans())
-                    .border_1()
-                    .border_color(self.theme.border)
-                    .shadow_lg()
-                    .when(sheet, |el| {
-                        el.rounded_tl(px(theme::RADIUS_XL))
-                            .rounded_tr(px(theme::RADIUS_XL))
-                    })
-                    .when(!sheet, |el| el.rounded(px(24.)))
                     .child(
                         div()
                             .id("content")
@@ -790,6 +875,10 @@ mod controlled_tests {
     fn controlled_layout_is_opt_in() {
         let dialog = Dialog::new("Edit");
         assert!(dialog.control.is_none());
+        assert!(dialog.panel.radius.is_none() && !dialog.panel.squircle);
+        let rounded = dialog.corner_radius(px(32.)).squircle(true);
+        assert_eq!(rounded.panel.radius, Some(px(32.)));
+        assert!(rounded.panel.squircle);
         assert!(AlertDialog::new("Delete").control.is_none());
         let style = DialogStyle {
             width: Some(px(600.)),

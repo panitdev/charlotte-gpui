@@ -5,7 +5,7 @@ mod navigation;
 mod stream;
 
 pub use ambient::AmbientBackground;
-pub use composer::{ChatComposer, ComposerStyle};
+pub use composer::{ChatComposer, ComposerAppearance, ComposerStyle};
 pub use flow::{CommandDrawer, Flow, FlowDialog};
 pub use navigation::{
     ActionRow, ActionRowGroup, Collapsible, Sidebar, SidebarItem, SidebarSection, SidebarState,

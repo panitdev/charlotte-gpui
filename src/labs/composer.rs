@@ -56,6 +56,37 @@ impl Default for ComposerStyle {
     }
 }
 
+/// Additional presentation shared by standalone and integrated composers.
+/// Keep the draft's native placeholder empty when supplying styled text.
+#[derive(Clone, Debug)]
+pub struct ComposerAppearance {
+    /// Spacing after the leading slot. None uses [ComposerStyle::gap].
+    pub leading_gap: Option<Pixels>,
+    /// Inner form around the text area and actions, after the leading slot.
+    pub form_padding: Edges<Pixels>,
+    pub form_corners: Corners<Pixels>,
+    /// Space from the border to the two-pixel focus outline. Negative is inset.
+    pub focus_offset: Pixels,
+    /// Hint and color shown for an empty draft, also providing its accessible
+    /// label. A native placeholder on the draft takes precedence.
+    pub placeholder: Option<(SharedString, gpui::Hsla)>,
+    /// Overrides the send button's shadows, including when disabled.
+    pub send_shadows: Option<Vec<gpui::BoxShadow>>,
+}
+
+impl Default for ComposerAppearance {
+    fn default() -> Self {
+        Self {
+            leading_gap: None,
+            form_padding: Default::default(),
+            form_corners: Default::default(),
+            focus_offset: px(1.),
+            placeholder: None,
+            send_shadows: None,
+        }
+    }
+}
+
 type SendMessage = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
 /// Standalone chat or comment editor. Observe the draft from the owner to
@@ -69,6 +100,7 @@ pub struct ChatComposer {
     pub(super) leading: Option<AnyElement>,
     pub(super) observer: Option<BoundsObserver>,
     style: ComposerStyle,
+    appearance: ComposerAppearance,
     sending: bool,
     send: SendMessage,
 }
@@ -87,6 +119,7 @@ impl ChatComposer {
             leading: None,
             observer: None,
             style: Default::default(),
+            appearance: Default::default(),
             sending: false,
             send: Rc::new(send),
         }
@@ -97,6 +130,10 @@ impl ChatComposer {
     }
     pub fn style(mut self, style: ComposerStyle) -> Self {
         self.style = style;
+        self
+    }
+    pub fn appearance(mut self, appearance: ComposerAppearance) -> Self {
+        self.appearance = appearance;
         self
     }
     pub fn sending(mut self, sending: bool) -> Self {
@@ -137,6 +174,7 @@ impl ChatComposer {
             stop,
             sending,
             style,
+            appearance,
             leading,
             observer,
             send,
@@ -161,7 +199,15 @@ impl ChatComposer {
         let state = draft.read(cx);
         let editor = &state.editor;
         let focused = state.focus_handle(cx).is_focused(window);
-        let alpha = if state.value(cx).is_empty() {
+        let empty = state.value(cx).is_empty();
+        let placeholder = appearance.placeholder.filter(|(text, _)| {
+            !text.is_empty() && editor.read(cx).presentation().placeholder().is_empty()
+        });
+        let label = placeholder.as_ref().map_or_else(
+            || crate::LabelKey::Message.text(cx),
+            |(text, _)| text.clone(),
+        );
+        let alpha = if empty {
             placeholder_opacity.clamp(0., 1.)
         } else {
             1.
@@ -197,7 +243,6 @@ impl ChatComposer {
             .mr(margin.right)
             .mb(margin.bottom)
             .ml(margin.left)
-            .opacity(alpha)
             .on_children_prepainted(move |bounds, _, _| {
                 let mut field = bounds[0].extend(inset);
                 field.size = field.size.map(|v| v.max(px(0.)));
@@ -214,7 +259,7 @@ impl ChatComposer {
             .child(measured(
                 Textarea::new(editor)
                     .with_size(Size::Small)
-                    .aria_label(crate::LabelKey::Message.text(cx))
+                    .aria_label(label)
                     .appearance(false)
                     .bordered(false)
                     .text_color(theme.foreground)
@@ -227,6 +272,32 @@ impl ChatComposer {
                 observer.as_ref(),
                 Part::Editor,
             ));
+        // Keep the hint behind the native editor so its caret, IME and hit
+        // targets remain native. Never change the global editor palette.
+        let editor_box = div()
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .opacity(alpha)
+            .when_some(placeholder.filter(|_| empty), |el, (hint, color)| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .overflow_hidden()
+                        .flex()
+                        .map(|hint| match style.editor_padding {
+                            Some(pad) => crate::padded(hint, pad),
+                            None => hint.items_center().pl(native.left),
+                        })
+                        .text_size(style.text_size)
+                        .line_height(style.line_height)
+                        .text_color(color)
+                        .child(hint),
+                )
+            })
+            .child(input);
         let arrow = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -253,43 +324,61 @@ impl ChatComposer {
             },
         )
         .size(px(16.));
-        let form = div()
-            .relative()
-            .w_full()
-            .max_w(style.max_width)
+        let inner = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_end()
             .gap(style.gap)
-            .map(|el| crate::padded(el, style.insets))
-            .map(|el| crate::rounded(el, style.corners))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.card)
-            .when(focused, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .inset(px(-4.))
-                        .map(|el| crate::rounded(el, style.corners.map(|r| *r + px(3.))))
-                        .border_2()
-                        .border_color(theme.ring),
-                )
-            })
-            .children(leading)
-            .child(input)
+            .map(|el| crate::padded(el, appearance.form_padding))
+            .map(|el| crate::rounded(el, appearance.form_corners))
+            .child(measured(editor_box, observer.as_ref(), Part::EditorContent))
             .children(stop)
             .child(measured(
                 Button::new("send")
                     .style(style.send)
+                    .when_some(appearance.send_shadows, Button::shadows)
                     .theme(theme)
                     .size(ButtonSize::IconSm)
                     .aria_label(crate::LabelKey::Send.text(cx))
-                    .icon(arrow)
+                    .icon(measured(arrow, observer.as_ref(), Part::SendIcon))
                     .disabled(disabled)
                     .on_click(move |_, w, c| submit(w, c)),
                 observer.as_ref(),
                 Part::Send,
             ));
+        let form = div()
+            .w_full()
+            .flex()
+            .items_end()
+            .gap(appearance.leading_gap.unwrap_or(style.gap))
+            .map(|el| crate::padded(el, style.insets))
+            .map(|el| crate::rounded(el, style.corners))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.card)
+            .children(leading)
+            .child(measured(inner, observer.as_ref(), Part::ComposerForm));
+        // GPUI paints a parent's border after its children. Paint the focus
+        // ring as a sibling so it can also overlap that border.
+        let outset = appearance.focus_offset + px(2.);
+        let frame = div()
+            .relative()
+            .w_full()
+            .max_w(style.max_width)
+            .child(measured(form, observer.as_ref(), Part::Composer))
+            .when(focused, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset(-outset)
+                        .map(|el| {
+                            crate::rounded(el, style.corners.map(|r| (*r + outset).max(px(0.))))
+                        })
+                        .border_2()
+                        .border_color(theme.ring),
+                )
+            });
         div()
             .flex()
             .justify_center()
@@ -300,7 +389,7 @@ impl ChatComposer {
                     measure(bounds[0], text, cx);
                 }
             })
-            .child(measured(form, observer.as_ref(), Part::Composer))
+            .child(frame)
     }
 }
 
@@ -323,6 +412,12 @@ mod tests {
         assert_eq!(style.corners, px(14.).into());
         assert_eq!(style.line_height, px(20.));
         assert_eq!(style.send.disabled_opacity, None);
+        let appearance = ComposerAppearance::default();
+        assert_eq!(appearance.focus_offset, px(1.));
+        assert_eq!(appearance.leading_gap, None);
+        assert_eq!(appearance.form_padding, px(0.).into());
+        assert!(appearance.placeholder.is_none());
+        assert!(appearance.send_shadows.is_none());
         let chat = crate::labs::ChatStyle::default();
         assert_eq!(chat.max_width, px(736.));
         assert_eq!(chat.row_gap, None);
@@ -432,10 +527,15 @@ mod tests {
         use crate::{BoundsObserver, Part, labs::*};
         let bounds = Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()));
         let seen = bounds.clone();
+        let standalone = Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()));
+        let comment = standalone.clone();
         crate::window_tests::run(
             move |w, cx| {
                 let observer = BoundsObserver::new(move |part, b| {
                     bounds.borrow_mut().insert(part, b);
+                });
+                let standalone = BoundsObserver::new(move |part, b| {
+                    standalone.borrow_mut().insert(part, b);
                 });
                 let draft = cx.new(|cx| TextareaState::builder().build(w, cx));
                 let other = cx.new(|cx| TextareaState::builder().build(w, cx));
@@ -455,13 +555,29 @@ mod tests {
                         .child(
                             AgentChat::new("chat", Theme::light())
                                 .style(style)
-                                .user("one", "Hello", false)
+                                .user_group(
+                                    "one",
+                                    "Hello",
+                                    false,
+                                    Some(div().h(px(12.)).into_any_element()),
+                                    Some(div().h(px(17.)).into_any_element()),
+                                )
                                 .before_composer(div().h(px(18.)))
                                 .composer(&draft, |_, _, _| {})
                                 .leading(div().w(px(30.)))
                                 .observe_bounds(&observer),
                         )
-                        .child(ChatComposer::new("comment", &other, |_, _, _| {}))
+                        .child(
+                            ChatComposer::new("comment", &other, |_, _, _| {})
+                                .leading(div().w(px(20.)))
+                                .appearance(ComposerAppearance {
+                                    leading_gap: Some(px(3.)),
+                                    form_padding: px(4.).into(),
+                                    placeholder: Some(("Hint".into(), gpui::black().opacity(0.5))),
+                                    ..Default::default()
+                                })
+                                .observe_bounds(&standalone),
+                        )
                         .into_any_element()
                 })
             },
@@ -469,11 +585,34 @@ mod tests {
                 let b = seen.borrow();
                 let prompt = b[&Part::Prompt("one".into())];
                 assert_eq!(prompt.size.height, px(34.));
+                let group = b[&Part::PromptGroup("one".into())];
+                assert_eq!(group.size.width, px(280.));
+                assert_eq!(group.top() + px(12.), prompt.top());
+                assert_eq!(group.bottom() - px(17.), prompt.bottom());
+                let form = b[&Part::ComposerForm];
+                assert_eq!(
+                    form.left(),
+                    b[&Part::Composer].left() + px(1. + 2. + 30. + 6.)
+                );
+                assert_eq!(form.right(), b[&Part::Send].right());
+                let field = b[&Part::EditorContent];
+                assert_eq!(field.left(), form.left());
+                assert_eq!(field.right(), b[&Part::Editor].right() - px(8.));
+                assert_eq!(b[&Part::SendIcon].center(), b[&Part::Send].center());
                 assert_eq!(prompt.right(), b[&Part::Composer].center().x + px(140.));
                 assert!(b[&Part::Editor].left() >= b[&Part::Composer].left() + px(30.));
                 assert_eq!(b[&Part::Send].size.width, px(36.));
                 assert!(b[&Part::Editor].right() <= b[&Part::Send].left() + px(8.));
                 assert!(prompt.bottom() + px(18.) <= b[&Part::Composer].top());
+                let b = comment.borrow();
+                let form = b[&Part::ComposerForm];
+                assert_eq!(
+                    form.left(),
+                    b[&Part::Composer].left() + px(1. + 2. + 20. + 3.)
+                );
+                assert_eq!(b[&Part::EditorContent].left(), form.left() + px(4.));
+                assert_eq!(b[&Part::Send].right(), form.right() - px(4.));
+                assert_eq!(b[&Part::SendIcon].center(), b[&Part::Send].center());
             },
         );
     }

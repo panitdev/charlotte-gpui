@@ -79,6 +79,42 @@ Linux X11 가상 창(Xvfb, SwiftShader)에서 확인했다. Select를 연 채 Ta
 
 0.1.0 릴리스 빌드의 Xvfb 연속 프레임에서 메뉴가 위·아래로 열리고 닫히는 위치, Select와 두 대화상자의 진입·퇴장, 재열기와 모션 줄이기를 확인했다. 닫으면 즉시 조작 대상을 제거한다. 미리보기에는 표면과 문구, Charlotte 입력·선택 필드의 배치가 남는다. 임의의 본문, 검증 배지와 편집기 커서는 재생하지 않는다. XIM에서 Escape가 전달되기 전에 클릭이 먼저 들어오면 아직 열린 폼이 실행될 수 있다. 퇴장이 시작된 뒤 같은 버튼을 눌러도 작동하지 않았다.
 
+### 메뉴 너비와 열림 상태
+
+`DropdownMenu`는 실제 행을 최대 콘텐츠 너비로 배치한다. 기본 최소 너비는 트리거 너비와 180px 중 큰 값이다. 제목, 앞쪽 요소, 표시 기호, 본문, 보조 문구, 사이 간격과 여백을 모두 포함하므로 짧은 트리거도 긴 항목을 가리지 않는다. `max_width`와 창의 가용 너비가 최소 너비보다 우선한다. `Select`는 기존처럼 트리거와 최소 너비에 맞춘다.
+
+```rust
+let menu = DropdownMenu::new("view", stack.clone())
+    .style(MenuStyle {
+        min_width: Some(px(200.)),
+        max_width: Some(px(360.)),
+        align_end: true,
+        anchor_offset: gpui::point(px(0.), px(4.)),
+        defer_pointer_highlight: true,
+        indicator_size: Some(px(8.)),
+        indicator_color: Some(theme.muted_foreground),
+        ..Default::default()
+    })
+    .radio_item(MenuRow::new("List").secondary("Compact"), true, |_, _| {});
+
+let field = Select::new("density", stack)
+    .style(MenuStyle {
+        row_height: Some(px(40.)),
+        text_size: Some(px(14.)),
+        text_weight: Some(FontWeight::MEDIUM),
+        indicator_size: Some(px(16.)),
+        ..Default::default()
+    })
+    .trigger_with(|open| div().child(if open { "Density ▴" } else { "Density ▾" }))
+    .option("compact", "Compact");
+```
+
+`anchor_offset.x`는 오른쪽으로 움직이는 거리이고 `y`는 기본 4px에 더하는 간격이다. 위로 열리면 양수만큼 위로 이동한다. `defer_pointer_highlight`는 포인터로 열 때만 첫 강조를 미룬다. 선택 표시는 유지되며 방향키, 문자 검색과 포인터 이동으로 행을 강조한다. 키보드로 열면 기존처럼 선택 항목 또는 사용 가능한 첫 항목을 강조한다.
+
+`BoundsObserver`는 활성 행 앞에 `MenuHighlight`를 보고한다. `MenuValue`는 앞쪽 요소와 본문을 포함하고, `MenuSecondary`와 `MenuIndicator`는 보조 문구와 실제로 그린 표시의 영역이다. 인덱스는 제목도 센다. `overlay_border: true`이면 테두리를 배치에서 분리해 `MenuSkin`과 `MenuPanel`을 측정한다. 모든 행이 라디오 항목이면 `MenuRadioGroup`도 제공한다.
+
+`Dialog::new("Edit").corner_radius(px(32.)).squircle(true)`는 열고 닫는 동안 네제곱 초타원으로 모서리를 그린다. 하단 패널은 위쪽만 둥글다. 기본값은 중앙에서 반경 24px, 하단에서 14px인 원호다. `AlertDialog`도 같은 옵션을 받는다. `Button::shadows`, `Dialog::shadows`와 `MenuStyle::shadows`에 빈 목록을 주면 그림자가 사라진다. 생략하면 기존 그림자를 유지한다.
+
 ## 4단계 Labs
 
 `cargo run --locked --example gallery --features labs`로 실행한다. 기본 빌드에는 Labs 탭과 `charlotte_gpui::labs` 모듈이 없다.
@@ -100,6 +136,31 @@ Linux Xvfb와 SwiftShader에서 Navigation 및 중첩 Drawer를 열고 필수 Fl
 `AgentChat`은 사용자 메시지와 `metadata`를 새 답변 수에서 제외한다. `history_len`으로 지정한 앞쪽 행은 새 답변 효과를 생략한다. `ChatScrollHandle`은 보이는 첫 턴과 가려진 비율을 저장한다. 행이 늘어나거나 폭이 바뀌어도 위치를 보정한다. 긴 기록은 전체 행을 배치하며 화면 밖 대기 응답도 프레임을 요청할 수 있다. 전용 키보드 로그 스크롤과 최신 위치 클릭 후 로그 포커스 이동은 지원하지 않는다.
 
 `tail_motion(true)`를 설정하면 새 행을 처음부터 전체 높이로 배치하고 기존 행의 위치와 새 행의 위치·불투명도를 전환한다. 기본 동작은 기존 높이 전환이다. 직접 만든 행에 `AgentReply`를 넣으면 대기부터 답변까지 같은 효과를 사용할 수 있다.
+
+### 입력창과 스크롤 위치
+
+`AgentChat::composer_appearance`와 `ChatComposer::appearance`는 같은 설정을 받는다. 기본 안내 문구가 비어 있을 때만 별도 색을 적용한다. 글자가 들어오면 안내 문구를 제거하고 네이티브 편집기의 커서와 입력기 처리를 유지한다.
+
+```rust
+let appearance = ComposerAppearance {
+    placeholder: Some(("Message".into(), theme.muted_foreground)),
+    leading_gap: Some(px(4.)),
+    form_padding: px(4.).into(),
+    form_corners: px(16.).into(),
+    focus_offset: px(-1.),
+    send_shadows: Some(vec![]),
+    ..Default::default()
+};
+let chat = chat.composer_appearance(appearance)
+    .user_group("request", "Hello", false, None, Some(details.into_any_element()));
+if let Some(position) = scroll.position_with_gap() {
+    scroll.restore(position);
+}
+```
+
+`focus_offset`은 테두리에서 두께 2px인 포커스 선의 안쪽까지의 거리다. `ComposerForm`은 앞쪽 슬롯을 제외한 폼, `EditorContent`는 요청한 여백을 포함한 텍스트 영역, `SendIcon`은 화살표 캔버스다. 기존 `Editor`는 네이티브 편집기의 전체 영역을 유지한다. `PromptGroup`은 위아래 요소와 말풍선을 한 행으로 측정한다. 전송 모션은 그 안의 `Prompt`에 도착한다.
+
+행을 펼치기 직전에 `position_with_gap()`으로 저장한 위치를 복원하면 첫 행 위의 빈 공간도 논리 픽셀 단위로 유지한다. 기존 `position()`은 계속 가려진 비율만 저장한다.
 
 ## Input과 Textarea 재비교
 

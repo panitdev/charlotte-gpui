@@ -1255,6 +1255,7 @@ impl ChatPosition {
 struct Bookmark {
     current: Option<ChatPosition>,
     pending: Option<ChatPosition>,
+    landing: bool,
 }
 
 /// Keep one handle per conversation, outside the rendered view.
@@ -1262,6 +1263,13 @@ struct Bookmark {
 pub struct ChatScrollHandle(Rc<RefCell<Bookmark>>);
 
 impl ChatScrollHandle {
+    /// Whether the last render included an active send flight. While true,
+    /// keep the temporary prompt at the end of the conversation. The chat
+    /// requests one more frame when the flight ends or is interrupted.
+    pub fn is_landing(&self) -> bool {
+        self.0.borrow().landing
+    }
+
     /// The position after the last nonempty layout, even after unmounting.
     pub fn position(&self) -> Option<ChatPosition> {
         self.position_with_gap().map(|mut position| {
@@ -1400,13 +1408,26 @@ impl Follow {
                 .position(|(id, _)| old.contains_key(id))
                 .unwrap_or(rows.len());
             let after = history.max(first);
-            if rows.iter().skip(after).any(|(id, _)| !old.contains_key(id)) {
+            if let Some(last) = rows.iter().rposition(|(id, _)| !old.contains_key(id))
+                && last >= after
+            {
                 let mut moves = HashMap::new();
-                for (i, (id, _)) in rows.iter().enumerate().skip(first) {
+                let mut next = self.rows.len();
+                for (i, (id, _)) in rows.iter().enumerate().skip(first).rev() {
                     if self.flight.as_ref().is_some_and(|f| f.id == *id) {
                         continue;
                     }
                     let (old_top, fade) = if let Some(&ix) = old.get(id) {
+                        // A saved prompt can move ahead of a pending turn.
+                        // Never translate it back through that turn. Rows
+                        // below the insertion only finish an existing slide.
+                        if ix > next {
+                            continue;
+                        }
+                        next = ix;
+                        if i > last && self.tail.as_ref().is_none_or(|t| !t.rows.contains_key(id)) {
+                            continue;
+                        }
                         let Some(bounds) = self.scroll.bounds_for_item(ix) else {
                             continue;
                         };
@@ -1443,7 +1464,21 @@ impl Follow {
             }
         }
         if let Some(tail) = &mut self.tail {
-            tail.rest = tail_rest(tail.start, now, reduced);
+            // The space opened by a flying prompt follows its vertical
+            // progress, including the delayed lift on wide, shallow paths.
+            tail.rest = match &self.flight {
+                Some(flight)
+                    if flight.form_fill.is_some()
+                        && flight.start == tail.start
+                        && rows.last().is_some_and(|(id, _)| *id == flight.id) =>
+                {
+                    flight
+                        .destination
+                        .get()
+                        .map_or(1., |to| 1. - flight.progress(to).1)
+                }
+                _ => tail_rest(tail.start, now, reduced),
+            };
             if tail.rest == 0. {
                 self.tail = None;
             }
@@ -1473,6 +1508,7 @@ fn mix(a: f32, b: f32, p: f32) -> f32 {
 struct Flight {
     id: ElementId,
     defer_replies: bool,
+    form_fill: Option<gpui::Hsla>,
     start: Instant,
     elapsed_ms: f32,
     from: DraftBounds,
@@ -1632,20 +1668,30 @@ impl Flight {
         let to = self.destination.get().unwrap_or(form);
         let (across, up) = self.progress(to);
         let width = mix(self.widths(to).0, to.size.width.into(), across);
-        let height = if full_height {
+        let height = if full_height && self.form_fill.is_none() {
             to.size.height.into()
         } else {
             mix(form.size.height.into(), to.size.height.into(), across)
         };
         let x = form.left() - viewport.left() + (to.left() - form.left()) * across;
         let y = form.top() - viewport.top() + (to.top() - form.top()) * up;
-        let same_line = self.destination.get().is_none()
-            || to.size.height <= px(44.) && to.size.width <= field.size.width + px(32.);
+        let same_line = if self.form_fill.is_some() {
+            to.size.height
+                <= bubble.line_height.unwrap_or(px(20.))
+                    + bubble.padding.map_or(px(24.), |p| p.top + p.bottom)
+                && to.size.width
+                    <= field.size.width + bubble.padding.map_or(px(32.), |p| p.left + p.right)
+        } else {
+            self.destination.get().is_none()
+                || to.size.height <= px(44.) && to.size.width <= field.size.width + px(32.)
+        };
         let (dx, dy) = if same_line {
             (
                 field.left() - form.left() - bubble.padding.map_or(px(16.), |p| p.left),
                 field.top() - form.top() - bubble.padding.map_or(px(12.), |p| p.top),
             )
+        } else if self.form_fill.is_some() && form.size.height < composer.max_height {
+            (px(0.), px(0.))
         } else {
             (px(0.), (form.size.height - to.size.height).min(px(0.)))
         };
@@ -1655,10 +1701,17 @@ impl Flight {
             .top(y)
             .w(px(width))
             .h(px(height))
-            .when(!full_height, |el| el.overflow_hidden())
+            .when(!full_height || self.form_fill.is_some(), |el| {
+                el.overflow_hidden()
+            })
             .map(|el| {
                 let a = composer.corners;
                 let b = bubble.corners;
+                if self.form_fill.is_some() {
+                    // The web clips the moving copy uniformly. The settled
+                    // bubble supplies any asymmetric corners at landing.
+                    return el.rounded(px(14.) + (b.top_left - px(14.)) * across);
+                }
                 crate::rounded(
                     el,
                     Corners {
@@ -1669,7 +1722,7 @@ impl Flight {
                     },
                 )
             })
-            .bg(t.card.blend(
+            .bg(self.form_fill.unwrap_or(t.card).blend(
                 bubble
                     .background
                     .unwrap_or_else(|| prompt_fill(t))
@@ -2458,6 +2511,7 @@ pub struct AgentChat {
     theme: Theme,
     tail_motion: bool,
     flight_target: Option<ElementId>,
+    form_fill: Option<gpui::Hsla>,
     rows: Vec<(ElementId, bool)>,
     children: Vec<ChatBody>,
     history_len: usize,
@@ -2481,6 +2535,7 @@ impl AgentChat {
             theme,
             tail_motion: false,
             flight_target: None,
+            form_fill: None,
             rows: vec![],
             children: vec![],
             history_len: 0,
@@ -2546,6 +2601,15 @@ impl AgentChat {
         self.tail_motion = enabled;
         self
     }
+    /// Start the flying prompt at the inner form, excluding the leading
+    /// slot and outer insets, with the supplied initial background. With
+    /// [Self::tail_motion], earlier rows lift in sync with a trailing prompt.
+    /// By default the entire composer is the origin.
+    pub fn flight_from_form(mut self, background: gpui::Hsla) -> Self {
+        self.form_fill = Some(background);
+        self
+    }
+
     /// On the render after submission, identify the [Self::user] row for
     /// the flight, even if the text changed or another turn follows it.
     /// Without a target the latest matching new prompt receives the flight.
@@ -2691,6 +2755,7 @@ impl AgentChat {
                 s.flight = Some(Flight {
                     id: self.rows[i].0.clone(),
                     defer_replies: !self.tail_motion && self.flight_target.is_none(),
+                    form_fill: self.form_fill,
                     start: now,
                     elapsed_ms: 0.,
                     from: *from,
@@ -2819,20 +2884,46 @@ impl AgentChat {
                             if flight.oversized(scroll.bounds()) {
                                 message = message.opacity((flight.elapsed_ms / 150.).min(1.));
                             } else {
-                                let layer = flight.overlay(
-                                    scroll.bounds(),
-                                    text.clone(),
-                                    t,
-                                    self.style,
-                                    self.composer_style,
-                                    self.tail_motion,
-                                );
                                 // Only the flying layer is visible. Keep the landing
                                 // target in layout without reporting it a second time.
-                                overlay = Some(if let Some(observer) = observer.take() {
-                                    measured(layer, Some(observer), Part::Prompt(id.clone()))
+                                let flight_copy = flight.clone();
+                                let content = text.clone();
+                                let watch = observer.take().cloned();
+                                let part = Part::Prompt(id.clone());
+                                let style = self.style;
+                                let composer = self.composer_style;
+                                let full = self.tail_motion;
+                                let layer = move |viewport| {
+                                    let el = flight_copy
+                                        .overlay(viewport, content, t, style, composer, full);
+                                    measured(el, watch.as_ref(), part)
+                                };
+                                overlay = Some(if flight.form_fill.is_some() {
+                                    // The log has measured the hidden destination by the
+                                    // time this sibling prepaints. Use that exact width
+                                    // from frame one, even for a very short prompt.
+                                    gpui::canvas(
+                                        move |bounds, w, cx| {
+                                            let mut el = div()
+                                                .relative()
+                                                .size_full()
+                                                .child(layer(bounds))
+                                                .into_any_element();
+                                            el.prepaint_as_root(
+                                                bounds.origin,
+                                                bounds.size.map(gpui::AvailableSpace::Definite),
+                                                w,
+                                                cx,
+                                            );
+                                            el
+                                        },
+                                        |_, mut el, w, cx| el.paint(w, cx),
+                                    )
+                                    .absolute()
+                                    .inset_0()
+                                    .into_any_element()
                                 } else {
-                                    layer.into_any_element()
+                                    layer(scroll.bounds())
                                 });
                                 // Let the growing prompt row lift the previous transcript.
                                 // Its invisible full-size child remains bottom anchored.
@@ -3038,6 +3129,10 @@ impl AgentChat {
         panel = panel.child(viewport);
         if let Some(handle) = self.handle {
             let saved = state.clone();
+            if handle.is_landing() && flight.is_none() {
+                window.request_animation_frame();
+            }
+            handle.0.borrow_mut().landing = flight.is_some();
 
             panel = panel.on_prepaint(move |_, _, cx| {
                 let state = saved.read(cx);
@@ -3057,6 +3152,7 @@ impl AgentChat {
 
         panel = panel.children(self.before);
         if let Some(mut composer) = self.composer {
+            composer.measure_inner = self.form_fill.is_some();
             composer.stop = self.stop;
             composer.leading = self.leading;
             composer.observer = self.observer;
@@ -3423,6 +3519,7 @@ mod tests {
         let flight = Flight {
             id: 1.into(),
             defer_replies: true,
+            form_fill: None,
             elapsed_ms: 0.,
             start: Instant::now(),
             destination: Default::default(),

@@ -83,7 +83,7 @@ impl LayerKind {
 }
 
 // Exit frames are paint-only descriptions. Never retain the layer builder,
-// dispatch tree, focus trap or application-supplied content after dismissal.
+// dispatch tree, focus trap or live application widgets after dismissal.
 type PaintExit = dyn Fn(f32) -> AnyElement;
 struct Exit {
     started: Instant,

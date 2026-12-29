@@ -404,6 +404,7 @@ impl RenderOnce for Button {
             .or_else(|| text.clone())
             .or_else(|| self.label.clone());
         let label = text.or_else(|| self.label.clone());
+        let preview_label = label.clone();
         // The outgoing label slides under the clip while the new one enters.
         // Arbitrary child elements may only be consumed once per frame.
         let outgoing = if self.loading {
@@ -521,8 +522,7 @@ impl RenderOnce for Button {
             .whitespace_nowrap()
             .when(!link, |el| el.rounded_full().child(lens))
             .when(self.size.square(), |el| el.w(px(height)))
-            .when(self.full_width, |el| el.w_full())
-            .child(clip);
+            .when(self.full_width, |el| el.w_full());
 
         root = match variant {
             ButtonVariant::Outline => {
@@ -541,19 +541,44 @@ impl RenderOnce for Button {
             ButtonVariant::Outline => vec![theme::shadow(0.04)],
             _ => Vec::new(),
         });
-        root = root.shadow(shadows);
+        // Record the shell before any custom label or icon, so the latter
+        // can supply a separate dialog_picture over the fill.
+        let opacity = if enabled {
+            1.
+        } else {
+            self.style.disabled_opacity.unwrap_or(0.5).clamp(0., 1.)
+        };
+        let measure = state.clone();
+        root = root
+            .shadow(shadows)
+            .on_prepaint(move |rect, w, cx| {
+                if enabled {
+                    measure.update(cx, |s, _| s.bounds = rect);
+                }
+                let rect = if border { rect.dilate(px(1.)) } else { rect };
+                super::preview::picture(cx, w, rect, move || {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(bg)
+                        .opacity(opacity)
+                        .when(!link, |el| el.rounded_full())
+                        .when(border, |el| el.border_1().border_color(theme.border))
+                        .children(preview_label.clone())
+                });
+            })
+            .child(clip);
         if !enabled {
             // Keep the dispatch path until Tab leaves a newly disabled control.
             return root
                 .when_some(self.focus.filter(|f| f.is_focused(window)), |el, f| {
                     el.track_focus(&f.tab_stop(false))
                 })
-                .opacity(self.style.disabled_opacity.unwrap_or(0.5).clamp(0., 1.))
+                .opacity(opacity)
                 .cursor_not_allowed();
         }
 
-        let measure = state.clone();
-        root = root.on_prepaint(move |bounds, _, cx| measure.update(cx, |s, _| s.bounds = bounds));
         let hover_state = state.clone();
         let down = state.clone();
         let up = state.clone();

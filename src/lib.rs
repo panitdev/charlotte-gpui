@@ -17,7 +17,7 @@ pub use components::{
     AlertDialog, Button, ButtonSize, ButtonStyle, ButtonVariant, Card, CardHeader, CellAlign,
     CheckState, Checkbox, ControlSize, Dialog, DialogHandle, DialogStyle, DropdownMenu, Input,
     Label, MenuRow, MenuStyle, Select, SortDirection, Switch, Table, TableColumn, TableDensity,
-    TableRow, TableVariant, Textarea,
+    TableRow, TableVariant, Textarea, dialog_picture, dialog_preview,
 };
 pub use overlay::{OverlayHost, OverlayStack};
 pub use text::{InputState, TextEvent, TextareaState};

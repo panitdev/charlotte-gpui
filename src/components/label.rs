@@ -61,8 +61,8 @@ impl RenderOnce for Label {
             .content
             .id(self.id)
             .when_some(self.caption, |el, text| {
-                el.on_prepaint(move |rect, _, cx| {
-                    super::preview::record(cx, rect, super::preview::Kind::Caption, || text)
+                el.on_prepaint(move |rect, w, cx| {
+                    super::preview::record(cx, w, rect, super::preview::Kind::Caption, || text)
                 })
             });
         if self.disabled {

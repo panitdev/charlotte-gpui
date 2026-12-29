@@ -360,8 +360,8 @@ impl RenderOnce for Input {
             .items_center()
             .w_full()
             .min_h(self.min_height)
-            .on_prepaint(move |rect, _, cx| {
-                preview::record(cx, rect, Kind::Input, || {
+            .on_prepaint(move |rect, w, cx| {
+                preview::record(cx, w, rect, Kind::Input, || {
                     if value.is_empty() {
                         presentation.placeholder().clone()
                     } else if masked {
@@ -458,8 +458,8 @@ impl RenderOnce for Input {
                 |el| {
                     let label = div()
                         .id("caption")
-                        .on_prepaint(move |rect, _, cx| {
-                            preview::record(cx, rect, Kind::Caption, || caption)
+                        .on_prepaint(move |rect, w, cx| {
+                            preview::record(cx, w, rect, Kind::Caption, || caption)
                         })
                         .flex()
                         .items_center()
@@ -765,8 +765,8 @@ impl RenderOnce for Textarea {
             .when(self.resizable, |el| {
                 el.child(resize_handle(layout, theme, self.min_height))
             })
-            .on_prepaint(move |bounds, _, cx| {
-                preview::record(cx, bounds, Kind::Textarea, || text.read(cx).value());
+            .on_prepaint(move |bounds, w, cx| {
+                preview::record(cx, w, bounds, Kind::Textarea, || text.read(cx).value());
                 measure.update(cx, |s, _| s.measured = bounds.size.height)
             });
         div()

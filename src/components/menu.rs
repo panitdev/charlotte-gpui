@@ -26,7 +26,7 @@ type Change = Box<dyn Fn(SharedString, &mut Window, &mut App)>;
 /// typeahead key, independent of decoration or secondary text.
 pub struct MenuRow {
     label: SharedString,
-    leading: Option<Box<dyn Fn() -> AnyElement>>,
+    leading: Option<Rc<dyn Fn(bool) -> AnyElement>>,
     secondary: Option<SharedString>,
     disabled: bool,
 }
@@ -41,9 +41,15 @@ impl MenuRow {
         }
     }
 
-    /// Build a non-interactive icon or avatar for each live popup frame.
-    pub fn leading<E: IntoElement>(mut self, make: impl Fn() -> E + 'static) -> Self {
-        self.leading = Some(Box::new(move || make().into_any_element()));
+    /// Build a non-interactive icon or avatar for each popup frame.
+    pub fn leading<E: IntoElement>(self, make: impl Fn() -> E + 'static) -> Self {
+        self.leading_with(move |_| make())
+    }
+
+    /// The argument is true only in a closing preview with [MenuStyle::keep_leading].
+    /// Use a still version of animated artwork there to avoid replaying its entrance.
+    pub fn leading_with<E: IntoElement>(mut self, make: impl Fn(bool) -> E + 'static) -> Self {
+        self.leading = Some(Rc::new(move |closing| make(closing).into_any_element()));
         self
     }
 
@@ -109,6 +115,12 @@ impl Entry {
 /// Dimensions are logical pixels. The default preserves the native theme.
 #[derive(Clone, Debug, Default)]
 pub struct MenuStyle {
+    /// For custom triggers, replace the default focus shadow with a 2 px
+    /// foreground outline, 2 px outside a shape with this corner radius.
+    pub trigger_outline_radius: Option<Pixels>,
+    /// Keep non-interactive leading artwork in the closing preview. Factories
+    /// must capture only display data, never commands or editable controls.
+    pub keep_leading: bool,
     /// Replaces the 180 px floor. The trigger remains a minimum unless capped.
     pub min_width: Option<Pixels>,
     /// Takes precedence over both minimum widths. The viewport always wins.
@@ -541,7 +553,24 @@ impl Trigger {
                 el.tab_index(0)
                     .track_focus(&self.focus)
                     .cursor_pointer()
-                    .focus_visible(move |s| s.shadow(vec![t.focus_ring(false)]))
+                    .when(menu.style.trigger_outline_radius.is_none(), |el| {
+                        el.focus_visible(move |s| s.shadow(vec![t.focus_ring(false)]))
+                    })
+                    .when_some(menu.style.trigger_outline_radius, |el, radius| {
+                        el.when(
+                            self.focus.is_focused(window) && window.last_input_was_keyboard(),
+                            |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .inset(px(-4.))
+                                        .rounded(radius.max(px(0.)) + px(4.))
+                                        .border_2()
+                                        .border_color(t.foreground),
+                                )
+                            },
+                        )
+                    })
                     .on_click(move |event, w, cx| {
                         click.open(false, !matches!(event, ClickEvent::Keyboard(_)), w, cx)
                     })
@@ -708,8 +737,8 @@ impl RenderOnce for Select {
         let display = label.clone();
         let button = div()
             .id(id)
-            .on_prepaint(move |rect, _, cx| {
-                super::preview::record(cx, rect, super::preview::Kind::Select, || display)
+            .on_prepaint(move |rect, w, cx| {
+                super::preview::record(cx, w, rect, super::preview::Kind::Select, || display)
             })
             .role(Role::ComboBox)
             .aria_label(label.clone())
@@ -968,8 +997,9 @@ impl Popup {
                 &shadows,
             ))
         };
-        // Exit frames keep text and checks, never application elements or callbacks.
+        // Exit frames have no commands, live entries or trigger references.
         struct RowPreview {
+            leading: Option<Rc<dyn Fn(bool) -> AnyElement>>,
             label: SharedString,
             secondary: Option<SharedString>,
             height: Pixels,
@@ -981,6 +1011,11 @@ impl Popup {
             .entries
             .iter()
             .map(|e| RowPreview {
+                leading: if style.keep_leading {
+                    e.row.leading.clone()
+                } else {
+                    None
+                },
                 label: e.row.label.clone(),
                 secondary: e.row.secondary.clone(),
                 height: e.height(style),
@@ -1122,7 +1157,7 @@ impl Popup {
                 let element = row(
                     i,
                     data,
-                    entry.row.leading.as_ref().map(|make| make()),
+                    entry.row.leading.as_ref().map(|make| make(false)),
                     menu.observer.as_ref(),
                 )
                 .id(i)
@@ -1238,12 +1273,9 @@ impl Popup {
                         .flex_none()
                         .relative()
                         .top(scroll.offset().y)
-                        .children(
-                            labels
-                                .iter()
-                                .enumerate()
-                                .map(|(i, data)| row(i, data, None, None)),
-                        ),
+                        .children(labels.iter().enumerate().map(|(i, data)| {
+                            row(i, data, data.leading.as_ref().map(|make| make(true)), None)
+                        })),
                 )
                 .into_any_element()
         });
@@ -1359,6 +1391,8 @@ mod tests {
         let read_selection = selected.clone();
         let expanded = Rc::new(std::cell::Cell::new(false));
         let read_expanded = expanded.clone();
+        let pictures = Rc::new(std::cell::Cell::new(0));
+        let read_pictures = pictures.clone();
         let bounds = Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()));
         let measured = bounds.clone();
         let observer = BoundsObserver::new(move |part, rect| {
@@ -1369,6 +1403,8 @@ mod tests {
                 let (host, stack) = crate::OverlayHost::new(w, cx);
                 let select = Select::new("choice", stack.clone()).option("a", "A");
                 assert_eq!(select.size, ControlSize::Default);
+                assert!(!select.menu.style.keep_leading);
+                assert!(select.menu.style.trigger_outline_radius.is_none());
                 assert!(!select.invalid && !select.menu.disabled);
                 assert!(select.trigger.is_none() && select.menu.aria_label.is_none());
                 assert!(select.menu.observer.is_none());
@@ -1379,6 +1415,7 @@ mod tests {
                 Box::new(move |_, _| {
                     let result = selected.clone();
                     let expanded = expanded.clone();
+                    let pictures = pictures.clone();
                     div()
                         .size_full()
                         .child(
@@ -1386,12 +1423,25 @@ mod tests {
                                 .track_focus(&handle)
                                 .observe_bounds(&observer)
                                 .aria_label("Language")
+                                .style(MenuStyle {
+                                    keep_leading: true,
+                                    trigger_outline_radius: Some(px(20.)),
+                                    ..Default::default()
+                                })
                                 .trigger_with(move |open| {
                                     expanded.set(open);
                                     div().child("Choose")
                                 })
                                 .group_label("Languages")
-                                .option_row("ko", MenuRow::new("한국어").leading(|| "K"))
+                                .option_row(
+                                    "ko",
+                                    MenuRow::new("한국어").leading_with(move |closing| {
+                                        if closing {
+                                            pictures.set(pictures.get() + 1);
+                                        }
+                                        "K"
+                                    }),
+                                )
                                 .on_change(move |value, _, _| *result.borrow_mut() = Some(value)),
                         )
                         .child(host.clone())
@@ -1411,9 +1461,17 @@ mod tests {
                     assert_eq!(parts[&Part::MenuLabel(0)].size.height, px(28.));
                     assert_eq!(parts[&Part::SelectItem(1)].size.height, px(36.));
                 }
+                let before = read_pictures.get();
+                assert_eq!(before, 0);
+                cx.set_reduce_motion(false);
                 key(w, cx, "enter");
                 draw(w, cx);
                 assert!(!read_expanded.get());
+                assert!(read_pictures.get() > before);
+                let closing = read_pictures.get();
+                cx.set_reduce_motion(true);
+                draw(w, cx);
+                assert_eq!(read_pictures.get(), closing);
                 assert_eq!(read_selection.borrow().as_deref(), Some("ko"));
                 assert!(handle.is_focused(w));
             },

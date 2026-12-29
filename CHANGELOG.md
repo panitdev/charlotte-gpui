@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- **포커스와 퇴장** — `MenuStyle::trigger_outline_radius`로 사용자 정의 트리거의 포커스 선을 모양에 맞추고 `keep_leading`으로 메뉴를 닫는 동안 앞쪽 그림을 유지한다. 대화상자는 `preview_content(true)`와 `dialog_picture`, `dialog_preview`로 직접 그린 내용도 퇴장 중에 표시할 수 있다. 입력과 포커스는 닫는 즉시 돌려준다.
+
+- **Labs** — `AgentChat::flight_from_form`으로 전송 애니메이션을 내부 폼에서 시작할 수 있다. `tail_motion(true)`와 함께 쓰면 마지막 말풍선과 앞쪽 행이 같은 곡선을 따라 올라간다. `ChatScrollHandle::is_landing`으로 전송 애니메이션이 끝날 때까지 새 답변 표시를 미룰 수 있다.
 - **너비 수정** — DropdownMenu는 트리거와 기본 최소 너비에 더해 가장 긴 행의 실제 너비를 반영한다. 앞쪽 요소, 표시 기호, 보조 문구와 간격도 포함한다.
 - **메뉴와 선택** — `MenuStyle`로 너비 범위, 정렬과 간격, 행 높이, 글꼴, 표시와 그림자를 조절할 수 있다. 포인터로 연 메뉴의 첫 강조를 미룰 수 있다. `Select::trigger_with`는 열림 상태를 전달한다.
 - **표면** — Dialog와 AlertDialog의 원호 반경과 초타원 모서리, 버튼과 대화상자의 그림자를 지정할 수 있다.

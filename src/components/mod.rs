@@ -14,6 +14,7 @@ pub use dialog::{AlertDialog, Dialog, DialogHandle, DialogStyle};
 pub use input::{Input, Textarea};
 pub use label::Label;
 pub use menu::{DropdownMenu, MenuRow, MenuStyle, Select};
+pub use preview::{dialog_picture, dialog_preview};
 pub use table::{
     CellAlign, SortDirection, Table, TableColumn, TableDensity, TableRow, TableVariant,
 };

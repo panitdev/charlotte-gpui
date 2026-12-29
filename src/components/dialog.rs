@@ -1,6 +1,6 @@
 //! Responsive modal surfaces. Mount the stack in a [crate::Root] for Tab and
 //! Shift-Tab containment. The overlay stack owns Escape and focus restoration.
-use crate::{BoundsObserver, Part, measured};
+use crate::{BoundsObserver, Part, dialog_picture, measured};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
@@ -239,6 +239,7 @@ pub struct Modal<const ALERT: bool> {
     title: SharedString,
     style: DialogStyle,
     panel: Panel,
+    preview_content: bool,
     control: Option<DialogHandle>,
     observer: Option<BoundsObserver>,
     heading: Option<Box<Body>>,
@@ -257,9 +258,8 @@ pub struct Modal<const ALERT: bool> {
 
 impl Dialog {
     /// Capture the editor entity here so edits and selection survive resizing.
-    /// Dismissal unmounts the entire body immediately. The closing surface
-    /// can preview Charlotte fields and captions, but cannot replay arbitrary
-    /// custom elements or their handlers.
+    /// Dismissal unmounts the entire body immediately. Use [dialog_picture]
+    /// with [Self::preview_content] to preserve custom display content on exit.
     pub fn body<E: IntoElement>(
         mut self,
         render: impl Fn(&mut Window, &mut App) -> E + 'static,
@@ -303,6 +303,7 @@ impl<const ALERT: bool> Modal<ALERT> {
             title: title.into(),
             style: Default::default(),
             panel: Default::default(),
+            preview_content: false,
             control: None,
             observer: None,
             heading: None,
@@ -318,6 +319,15 @@ impl<const ALERT: bool> Modal<ALERT> {
             confirm: None,
             destructive: false,
         }
+    }
+
+    /// Include buttons, alerts and [dialog_picture] visuals from the heading,
+    /// body and footer in the closing preview. The live elements and their
+    /// handlers still unmount immediately. The default previews only built-in
+    /// headings, actions, fields and captions.
+    pub fn preview_content(mut self, enabled: bool) -> Self {
+        self.preview_content = enabled;
+        self
     }
 
     pub fn controlled(mut self, handle: &DialogHandle) -> Self {
@@ -515,20 +525,26 @@ impl<const ALERT: bool> Modal<ALERT> {
                         }
                     });
 
+                let full = self.preview_content;
+                let show_close = self.show_close;
+                let theme = self.theme;
                 let title = if let Some(render) = &self.heading {
                     render(window, cx)
                 } else {
-                    div()
-                        .when(self.show_close, |el| el.pr_6())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(18.))
-                        .child(self.title.clone())
-                        .into_any_element()
+                    let title = self.title.clone();
+                    dialog_picture(move || {
+                        div()
+                            .when(show_close, |el| el.pr_6())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(18.))
+                            .child(title.clone())
+                    })
+                    .into_any_element()
                 };
-                // A custom heading cannot be replayed. Keep its height so the
-                // description below it stays put during the closing transition.
-                let heading_height = (self.heading.is_some() && self.description.is_some())
-                    .then(|| Rc::new(Cell::new(px(0.))));
+                // The default preview reserves space for a custom heading.
+                let heading_height =
+                    (!full && self.heading.is_some() && self.description.is_some())
+                        .then(|| Rc::new(Cell::new(px(0.))));
                 let header = style
                     .header(sheet)
                     .when_some(heading_height.clone(), |el, height| {
@@ -539,10 +555,12 @@ impl<const ALERT: bool> Modal<ALERT> {
                     .child(measured(title, observer, Part::DialogTitle))
                     .when_some(self.description.clone(), |el, description| {
                         el.child(measured(
-                            div()
-                                .text_size(px(14.))
-                                .text_color(self.theme.muted_foreground)
-                                .child(description),
+                            dialog_picture(move || {
+                                div()
+                                    .text_size(px(14.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(description.clone())
+                            }),
                             observer,
                             Part::DialogDescription,
                         ))
@@ -551,19 +569,17 @@ impl<const ALERT: bool> Modal<ALERT> {
                 // Only static chrome and labels survive dismissal. The custom body
                 // can own arbitrary focus handles, editors and application callbacks.
                 let exit = transition.clone();
-                let preview = super::preview::Preview::default();
+                let preview = super::preview::Preview::new(full);
                 let fields = preview.clone();
-                let show_close = self.show_close;
-                let title = self.heading.is_none().then(|| self.title.clone());
+                let title = (!full && self.heading.is_none()).then(|| self.title.clone());
                 let has_body = self.body.is_some();
-                let description = self.description.clone();
-                let theme = self.theme;
+                let description = self.description.clone().filter(|_| !full);
                 let cancel_text = self
                     .cancel
                     .clone()
                     .unwrap_or_else(|| crate::LabelKey::Cancel.text(cx));
                 let stacked = style.stack_actions.unwrap_or(sheet);
-                let actions = self.custom_footer.is_none().then(|| {
+                let actions = (!full && self.custom_footer.is_none()).then(|| {
                     (
                         cancel_text.clone(),
                         self.confirm.as_ref().map(|(label, _)| label.clone()),
@@ -585,6 +601,8 @@ impl<const ALERT: bool> Modal<ALERT> {
                             #[cfg(all(test, target_os = "linux"))]
                             window::EXIT_LABELS.set(Some(0));
                             let alpha = p * remaining;
+                            // on_prepaint reports the panel's padding box.
+                            let panel = if full { bounds.dilate(px(1.)) } else { bounds };
                             let label = |text: SharedString, fill, ink| {
                                 #[cfg(all(test, target_os = "linux"))]
                                 window::count_label();
@@ -651,10 +669,10 @@ impl<const ALERT: bool> Modal<ALERT> {
                                 .child(
                                     div()
                                         .absolute()
-                                        .left(bounds.left() + offset.x * (p - alpha))
-                                        .top(bounds.top() + offset.y * (p - alpha))
-                                        .w(bounds.size.width)
-                                        .h(bounds.size.height)
+                                        .left(panel.left() + offset.x * (p - alpha))
+                                        .top(panel.top() + offset.y * (p - alpha))
+                                        .w(panel.size.width)
+                                        .h(panel.size.height)
                                         .opacity(alpha)
                                         .overflow_hidden()
                                         .map(|el| preview_panel.style(el, sheet, theme))
@@ -668,8 +686,11 @@ impl<const ALERT: bool> Modal<ALERT> {
                                         .when_some(style.padding, crate::padded)
                                         .when_some(style.gap, |el, g| el.gap(g))
                                         .font(theme::sans())
-                                        .child(header)
-                                        .when(has_body, |el| el.child(div().flex_1()))
+                                        .when(!full, |el| {
+                                            el.child(header)
+                                                .when(has_body, |el| el.child(div().flex_1()))
+                                                .children(footer)
+                                        })
                                         .child(fields.draw(bounds, theme))
                                         .when(show_close, |el| {
                                             el.child(
@@ -680,8 +701,7 @@ impl<const ALERT: bool> Modal<ALERT> {
                                                     .text_sm()
                                                     .child("×"),
                                             )
-                                        })
-                                        .children(footer),
+                                        }),
                                 )
                                 .into_any_element()
                         });
@@ -721,25 +741,29 @@ impl<const ALERT: bool> Modal<ALERT> {
                             .when_some(style.padding, crate::padded)
                             .when_some(style.gap, |el, g| el.gap(g))
                             .when_some(self.control.as_ref(), |el, c| el.track_scroll(&c.0.scroll))
+                            .when(full, |el| preview.clone().begin(el))
                             .child(header)
                             .when_some(self.body.as_ref(), |el, body| {
-                                preview.body(
-                                    el,
-                                    measured(body(window, cx), observer, Part::DialogBody),
-                                )
+                                el.when(!full, |el| preview.begin(el))
+                                    .child(measured(body(window, cx), observer, Part::DialogBody))
+                                    .when(!full, super::preview::Preview::end)
                             })
                             .when_some(error, |el, text| {
-                                el.child(
-                                    div()
-                                        .id("dialog-error")
-                                        .role(Role::Alert)
-                                        .aria_label(text.clone())
-                                        .flex_none()
-                                        .text_color(theme.destructive)
-                                        .child(text),
-                                )
+                                el.child({
+                                    let message = text.clone();
+                                    dialog_picture(move || {
+                                        div()
+                                            .flex_none()
+                                            .text_color(theme.destructive)
+                                            .child(message.clone())
+                                    })
+                                    .id("dialog-error")
+                                    .role(Role::Alert)
+                                    .aria_label(text)
+                                })
                             })
-                            .child(measured(footer, observer, Part::DialogFooter)),
+                            .child(measured(footer, observer, Part::DialogFooter))
+                            .when(full, super::preview::Preview::end),
                     )
                     .when(self.show_close, |el| {
                         el.child(
@@ -927,6 +951,53 @@ mod window {
                 handle.close(w, cx);
                 draw(w, cx);
                 assert_eq!(EXIT_LABELS.get(), Some(0));
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a Linux display"]
+    fn closing_previews_release_handlers_before_replaying_the_last_picture() {
+        let handle = DialogHandle::default();
+        let dialog = handle.clone();
+        let draws = Rc::new(Cell::new(0));
+        let paints = draws.clone();
+        let live = Rc::new(());
+        let listener = Rc::downgrade(&live);
+        run(
+            move |w, cx| {
+                cx.set_reduce_motion(true);
+                let (host, stack) = crate::OverlayHost::new(w, cx);
+                Dialog::new("Preview")
+                    .controlled(&dialog)
+                    .preview_content(true)
+                    .body(move |_, _| {
+                        let paints = paints.clone();
+                        let guard = live.clone();
+                        dialog_picture(move || {
+                            paints.set(paints.get() + 1);
+                            div().child("Read only")
+                        })
+                        .id("live")
+                        .on_click(move |_, _, _| {
+                            let _ = &guard;
+                        })
+                    })
+                    .open(&stack, cx.focus_handle(), w, cx);
+                Box::new(move |_, _| div().size_full().child(host.clone()).into_any_element())
+            },
+            move |w, cx| {
+                let before = draws.get();
+                assert!(before > 0 && listener.upgrade().is_some());
+                cx.set_reduce_motion(false);
+                handle.close(w, cx);
+                draw(w, cx);
+                assert!(listener.upgrade().is_none());
+                assert!(draws.get() > before);
+                let closing = draws.get();
+                cx.set_reduce_motion(true);
+                draw(w, cx);
+                assert_eq!(draws.get(), closing);
             },
         );
     }

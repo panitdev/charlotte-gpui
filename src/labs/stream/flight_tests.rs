@@ -205,3 +205,146 @@ fn restoring_a_gap_keeps_the_first_turn_still_when_the_next_expands() {
         },
     );
 }
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn trailing_prompt_lifts_previous_rows_with_the_inner_form() {
+    let clock = Rc::new(Cell::new(0));
+    let time = clock.clone();
+    let editor = Rc::new(std::cell::OnceCell::new());
+    let focus = editor.clone();
+    let handle = ChatScrollHandle::default();
+    let scroll = handle.clone();
+    let form = Rc::new(Cell::new(None));
+    let origin = form.clone();
+    let prompt = Rc::new(Cell::new(None));
+    let bubble = prompt.clone();
+    let last = Rc::new(Cell::new(None));
+    let previous = last.clone();
+    run(
+        move |w, cx| {
+            let draft = cx.new(|cx| TextareaState::builder().default_value("Hi").build(w, cx));
+            editor.set(draft.focus_handle(cx)).ok().unwrap();
+            let observer = BoundsObserver::new(move |part, b| match part {
+                Part::ComposerForm => form.set(Some(b)),
+                Part::Prompt(_) => prompt.set(Some(b)),
+                _ => {}
+            });
+            let start = Instant::now();
+            Box::new(move |w, cx| {
+                let ms = time.get();
+                let last = last.clone();
+                let mut chat = AgentChat::new("chat", Theme::light())
+                    .height(350.)
+                    .tail_motion(true)
+                    .flight_from_form(Theme::light().card)
+                    .scroll_handle(&scroll)
+                    .observe_bounds(&observer)
+                    .composer(&draft, |_, _, _| {})
+                    .leading(div().w(px(110.)).h(px(32.)))
+                    .turn(
+                        "old",
+                        div()
+                            .h(px(50.))
+                            .on_prepaint(move |b, _, _| last.set(Some(b.bottom()))),
+                    );
+                if ms > 0 {
+                    chat = chat.user("sent", "Hi", false).flight_target("sent");
+                }
+                chat.render_at(start + Duration::from_millis(ms), w, cx)
+                    .into_any_element()
+            })
+        },
+        move |w, cx| {
+            focus.get().unwrap().focus(w, cx);
+            draw(w, cx);
+            let from = origin.get().unwrap();
+            let bottom = previous.get().unwrap();
+            key(w, cx, "enter");
+            let sample = |ms, w: &mut Window, cx: &mut App| {
+                clock.set(ms);
+                bubble.set(None);
+                draw(w, cx);
+                assert_eq!(handle.is_landing(), ms < 351);
+                let pos = bubble.get().unwrap();
+                let edge = previous.get().unwrap();
+                assert!(pos.top() >= edge, "{ms}: {pos:?} crosses {edge:?}");
+                (pos, edge)
+            };
+            let (first, initial) = sample(1, w, cx);
+            assert_eq!(first.origin, from.origin);
+            assert_eq!(first.size.height, from.size.height);
+            assert_eq!(initial, bottom);
+            let frames = [49, 97, 145, 193, 241, 289, 337].map(|ms| sample(ms, w, cx));
+            let (end, final_edge) = sample(351, w, cx);
+            assert_eq!(first.size.width, end.size.width + px(12.));
+            assert!(bottom > final_edge && first.top() > end.top());
+            for (pos, edge) in frames {
+                let lift = f32::from(first.top() - pos.top()) / f32::from(first.top() - end.top());
+                let expected = bottom - (bottom - final_edge) * lift;
+                assert!(
+                    (edge - expected).abs() <= px(2.),
+                    "{edge:?} vs {expected:?}"
+                );
+            }
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn a_saved_prompt_does_not_slide_back_through_later_rows() {
+    let clock = Rc::new(Cell::new(0));
+    let time = clock.clone();
+    let prompt = Rc::new(Cell::new(None));
+    let seen = prompt.clone();
+    let marker = Rc::new(Cell::new(None));
+    let below = marker.clone();
+    run(
+        move |_, _| {
+            let observer = BoundsObserver::new(move |part, b| {
+                if matches!(part, Part::Prompt(_)) {
+                    prompt.set(Some(b));
+                }
+            });
+            let start = Instant::now();
+            Box::new(move |w, cx| {
+                let ms = time.get();
+                let marker = marker.clone();
+                let mut chat = AgentChat::new("chat", Theme::light())
+                    .tail_motion(true)
+                    .observe_bounds(&observer)
+                    .metadata("old", div().h(px(80.)));
+                if ms > 0 {
+                    chat = chat
+                        .user("sent", "Prompt", false)
+                        .turn("new", div().h(px(28.)));
+                }
+                chat = chat
+                    .metadata(
+                        "date",
+                        div()
+                            .h(px(20.))
+                            .on_prepaint(move |b, _, _| marker.set(Some(b))),
+                    )
+                    .turn("waiting", div().h(px(64.)));
+                if ms == 0 {
+                    chat = chat.user("sent", "Prompt", false);
+                }
+                chat.render_at(start + Duration::from_millis(ms), w, cx)
+                    .into_any_element()
+            })
+        },
+        move |w, cx| {
+            let mut settled = None;
+            for ms in [1, 49, 97, 145, 193, 241, 289] {
+                clock.set(ms);
+                draw(w, cx);
+                let pos = seen.get().unwrap();
+                let date = below.get().unwrap();
+                assert!(pos.bottom() < date.top());
+                assert_eq!(*settled.get_or_insert((pos, date)), (pos, date));
+            }
+        },
+    );
+}

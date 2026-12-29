@@ -79,6 +79,24 @@ Linux X11 가상 창(Xvfb, SwiftShader)에서 확인했다. Select를 연 채 Ta
 
 0.1.0 릴리스 빌드의 Xvfb 연속 프레임에서 메뉴가 위·아래로 열리고 닫히는 위치, Select와 두 대화상자의 진입·퇴장, 재열기와 모션 줄이기를 확인했다. 닫으면 즉시 조작 대상을 제거한다. 미리보기에는 표면과 문구, Charlotte 입력·선택 필드의 배치가 남는다. 임의의 본문, 검증 배지와 편집기 커서는 재생하지 않는다. XIM에서 Escape가 전달되기 전에 클릭이 먼저 들어오면 아직 열린 폼이 실행될 수 있다. 퇴장이 시작된 뒤 같은 버튼을 눌러도 작동하지 않았다.
 
+### 사용자 정의 트리거와 퇴장 미리보기
+
+`DropdownMenu`와 `Select`의 사용자 정의 트리거에 `MenuStyle { trigger_outline_radius: Some(px(20.)), keep_leading: true, ..Default::default() }`를 지정하면 키보드 포커스가 돌아올 때 반경 20px인 모양에서 2px 떨어진 곳에 전경색으로 2px 선을 그린다. `keep_leading`은 메뉴를 닫는 동안 `MenuRow::leading`의 장식도 다시 그린다. 아이콘에 진입 모션이 있다면 `MenuRow::leading_with(|closing| …)`에서 닫는 동안 정지된 그림을 반환하면 된다. 기본값은 기존 포커스 그림자와 장식을 생략한 미리보기다.
+
+`Dialog`와 `AlertDialog`에서 `preview_content(true)`를 켜면 제목부터 하단 영역까지 마지막으로 보이던 위치와 잘림 범위에 버튼, 오류와 사용자 정의 그림을 표시한다. 기본값은 내장 제목과 동작, 입력 필드와 라벨만 표시한다.
+
+```rust
+let dialog = Dialog::new("Details")
+    .preview_content(true)
+    .body(|_, _| {
+        dialog_picture(|| div().child("Show more"))
+            .id("details")
+            .on_click(|_, _, _| {})
+    });
+```
+
+`dialog_picture`와 `leading` 안에는 복사한 표시 값과 그림만 둔다. 포커스와 이벤트 처리는 예제처럼 바깥에 연결해야 닫을 때 즉시 사라진다. 선택할 수 있는 문구나 민감한 내용은 `dialog_preview(live, || div().child("••••"))`처럼 별도의 그림을 제공한다. 편집기 커서와 검증 배지, 등록하지 않은 임의의 자식은 재생하지 않는다. 모션 줄이기에서는 미리보기를 그리지 않는다.
+
 ### 메뉴 너비와 열림 상태
 
 `DropdownMenu`는 실제 행을 최대 콘텐츠 너비로 배치한다. 기본 최소 너비는 트리거 너비와 180px 중 큰 값이다. 제목, 앞쪽 요소, 표시 기호, 본문, 보조 문구, 사이 간격과 여백을 모두 포함하므로 짧은 트리거도 긴 항목을 가리지 않는다. `max_width`와 창의 가용 너비가 최소 너비보다 우선한다. `Select`는 기존처럼 트리거와 최소 너비에 맞춘다.
@@ -136,6 +154,20 @@ Linux Xvfb와 SwiftShader에서 Navigation 및 중첩 Drawer를 열고 필수 Fl
 `AgentChat`은 사용자 메시지와 `metadata`를 새 답변 수에서 제외한다. `history_len`으로 지정한 앞쪽 행은 새 답변 효과를 생략한다. `ChatScrollHandle`은 보이는 첫 턴과 가려진 비율을 저장한다. 행이 늘어나거나 폭이 바뀌어도 위치를 보정한다. 긴 기록은 전체 행을 배치하며 화면 밖 대기 응답도 프레임을 요청할 수 있다. 전용 키보드 로그 스크롤과 최신 위치 클릭 후 로그 포커스 이동은 지원하지 않는다.
 
 `tail_motion(true)`를 설정하면 새 행을 처음부터 전체 높이로 배치하고 기존 행의 위치와 새 행의 위치·불투명도를 전환한다. 기본 동작은 기존 높이 전환이다. 직접 만든 행에 `AgentReply`를 넣으면 대기부터 답변까지 같은 효과를 사용할 수 있다.
+
+### 전송 중 마지막 행 유지
+
+기본 전송 애니메이션은 입력창 전체에서 시작한다. `flight_from_form`에 시작 배경색을 전달하면 앞쪽 요소와 외부 여백을 제외한 내부 폼에서 시작한다. 새 사용자 메시지를 마지막 행에 놓고 `tail_motion(true)`를 켜면 이전 행이 해당 말풍선과 같은 속도로 올라간다.
+
+```rust
+let chat = AgentChat::new("thread", theme)
+    .scroll_handle(&scroll)
+    .tail_motion(true)
+    .flight_from_form(theme.card)
+    .composer(&draft, submit);
+```
+
+전송 직후 첫 렌더에서 `flight_target`으로 임시 행을 지정한다. 이후 `scroll.is_landing()`이 참인 동안 이 행을 마지막에 유지하고 새 답변은 다음 렌더로 미룬다. 전송 애니메이션이 끝나거나 중단되면 한 프레임을 추가로 요청한다. 모든 행의 ID는 서로 달라야 한다. 같은 날짜 구분선이 여러 번 나오면 각 구분선에 별도 ID를 부여한다.
 
 ### 입력창과 스크롤 위치
 

@@ -99,6 +99,7 @@ pub struct ChatComposer {
     pub(super) stop: Option<Button>,
     pub(super) leading: Option<AnyElement>,
     pub(super) observer: Option<BoundsObserver>,
+    pub(super) measure_inner: bool,
     style: ComposerStyle,
     appearance: ComposerAppearance,
     sending: bool,
@@ -118,6 +119,7 @@ impl ChatComposer {
             stop: None,
             leading: None,
             observer: None,
+            measure_inner: false,
             style: Default::default(),
             appearance: Default::default(),
             sending: false,
@@ -177,6 +179,7 @@ impl ChatComposer {
             appearance,
             leading,
             observer,
+            measure_inner,
             send,
             ..
         } = self;
@@ -347,7 +350,11 @@ impl ChatComposer {
                 observer.as_ref(),
                 Part::Send,
             ));
+        let inner_bounds = measure_inner.then(|| Rc::new(Cell::new(None)));
         let form = div()
+            .when_some(inner_bounds.clone(), |el, inner| {
+                el.on_children_prepainted(move |bounds, _, _| inner.set(bounds.last().copied()))
+            })
             .w_full()
             .flex()
             .items_end()
@@ -386,7 +393,11 @@ impl ChatComposer {
             .map(|el| crate::padded(el, style.outer))
             .on_children_prepainted(move |bounds, _, cx| {
                 if let Some(text) = text_bounds.get() {
-                    measure(bounds[0], text, cx);
+                    let form = inner_bounds
+                        .as_ref()
+                        .and_then(|b| b.get())
+                        .unwrap_or(bounds[0]);
+                    measure(form, text, cx);
                 }
             })
             .child(frame)

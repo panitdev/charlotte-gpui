@@ -2,6 +2,10 @@
 
 pub mod components;
 mod glass;
+mod measurement;
+use measurement::measured;
+pub use measurement::{BoundsObserver, Part};
+
 mod labels;
 pub use labels::{LabelKey, set_labels};
 pub mod motion;
@@ -10,13 +14,31 @@ pub mod text;
 pub mod theme;
 
 pub use components::{
-    AlertDialog, Button, ButtonSize, ButtonVariant, Card, CardHeader, CellAlign, CheckState,
-    Checkbox, ControlSize, Dialog, DropdownMenu, Input, Label, Select, SortDirection, Switch,
-    Table, TableColumn, TableDensity, TableRow, TableVariant, Textarea,
+    AlertDialog, Button, ButtonSize, ButtonStyle, ButtonVariant, Card, CardHeader, CellAlign,
+    CheckState, Checkbox, ControlSize, Dialog, DialogHandle, DialogStyle, DropdownMenu, Input,
+    Label, MenuRow, Select, SortDirection, Switch, Table, TableColumn, TableDensity, TableRow,
+    TableVariant, Textarea,
 };
 pub use overlay::{OverlayHost, OverlayStack};
 pub use text::{InputState, TextEvent, TextareaState};
 pub use theme::Theme;
+
+fn padded<E: gpui::Styled>(element: E, edges: gpui::Edges<gpui::Pixels>) -> E {
+    element
+        .pt(edges.top)
+        .pr(edges.right)
+        .pb(edges.bottom)
+        .pl(edges.left)
+}
+
+#[cfg(feature = "labs")]
+fn rounded<E: gpui::Styled>(element: E, corners: gpui::Corners<gpui::Pixels>) -> E {
+    element
+        .rounded_tl(corners.top_left)
+        .rounded_tr(corners.top_right)
+        .rounded_bl(corners.bottom_left)
+        .rounded_br(corners.bottom_right)
+}
 
 /// Experimental components available with the `labs` feature.
 #[cfg(feature = "labs")]

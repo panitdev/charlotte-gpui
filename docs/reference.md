@@ -69,10 +69,10 @@ bun - < ../charlotte-gpui/docs/reference/render.jsx
 
 | 원본 | [Agent runs 예제](../examples/gallery/overlays.rs) | 자동 검사 | 남은 차이 |
 | --- | --- | --- | --- |
-| DropdownMenu / Default | Actions에서 Delete run 실행 | 팝업 위치, 방향키 순환, 비활성 항목 건너뛰기 | 단일 단계 명령만 지원. 하위 메뉴, 체크·라디오 그룹, 트리거 폭 애니메이션 미지원 |
-| Select / Controlled, AlongsideInput | Add run의 Status에서 값을 변경 | 문자 검색과 시간 만료, 값 식별 | 그룹과 전용 스크롤 버튼 미지원. 긴 목록은 키보드와 휠로 이동 |
-| Dialog / FormDialog | Add run에서 Agent를 입력하고 창 크기 변경 | 639px 하단 패널, 640px 중앙 모달, 외부 클릭 정책 | 트리거 방향으로 열고 닫기, 진행 중 반전 지원. 하단 패널 드래그 미지원 |
-| AlertDialog / Destructive | Delete run 확인 창에서 취소 또는 삭제 | 외부 클릭 차단 정책 | 확인 전에 비동기 완료를 기다리는 기능 미지원 |
+| DropdownMenu / Default | Actions에서 Delete run 실행 | 팝업 위치, 방향키 순환, 비활성 항목 건너뛰기 | 사용자 정의 트리거, 그룹 제목, 체크·라디오 항목 지원. 하위 메뉴와 트리거 폭 애니메이션 미지원 |
+| Select / Controlled, AlongsideInput | Add run의 Status에서 값을 변경 | 문자 검색과 시간 만료, 값 식별 | 그룹 제목 지원. 전용 스크롤 버튼 미지원. 긴 목록은 키보드와 휠로 이동 |
+| Dialog / FormDialog | Add run에서 Agent를 입력하고 창 크기 변경 | 기본 경계 640px, 예제 경계 720px에서 하단 패널과 중앙 모달 전환, 외부 클릭 정책 | 트리거 방향으로 열고 닫기, 진행 중 반전 지원. 하단 패널 드래그 미지원 |
+| AlertDialog / Destructive | Delete run 확인 창에서 취소 또는 삭제 | 외부 클릭 차단 정책 | `controlled`로 작업 완료 후 닫기 지원 |
 | Table / SortAndSelect, EmptyAndLoading | Agent와 Tokens 정렬, 행 선택, Loading 전환, 전체 삭제 시 빈 상태 | 정렬 방향, 밀도별 높이, 삭제 후 포커스 대상 | 예제는 비용 열을 생략하고 로딩은 정적인 형태로 표시. 대량 행 가상화 미적용 |
 
 Linux X11 가상 창(Xvfb, SwiftShader)에서 확인했다. Select를 연 채 Tab을 누른 뒤 문자 검색과 Enter로 Done을 선택했다. 너비를 639px와 640px로 바꿔도 입력값과 선택값이 유지됐다. Escape를 두 번 누르면 Select와 Dialog가 순서대로 닫혔다. 삭제 확인 창의 바깥 클릭은 무시됐고, 첫 행을 삭제한 직후 Enter로 다음 행 메뉴를 다시 열었다. 이 확인은 Wayland, 보조 기술과 대량 행 성능을 포함하지 않는다.
@@ -98,6 +98,8 @@ Linux X11 가상 창(Xvfb, SwiftShader)에서 확인했다. Select를 연 채 Ta
 Linux Xvfb와 SwiftShader에서 Navigation 및 중첩 Drawer를 열고 필수 FlowDialog의 외부 클릭과 Escape 차단, Tab과 Enter로 검토 화면 진입을 확인했다. 대화 응답을 생성하면서 위로 스크롤한 후 창 폭을 960px에서 720px로 줄였을 때 이전 메시지가 계속 보였다. Ambient에서 960 × 880 창의 연속 60회 렌더 간격 p95는 48.2ms였다. 이 값은 소프트웨어 렌더러에서 측정한 전체 뷰 갱신 간격이며 실제 GPU 시간이나 배경 효과의 추가 비용은 측정하지 않았다.
 
 `AgentChat`은 사용자 메시지와 `metadata`를 새 답변 수에서 제외한다. `history_len`으로 지정한 앞쪽 행은 새 답변 효과를 생략한다. `ChatScrollHandle`은 보이는 첫 턴과 가려진 비율을 저장한다. 행이 늘어나거나 폭이 바뀌어도 위치를 보정한다. 긴 기록은 전체 행을 배치하며 화면 밖 대기 응답도 프레임을 요청할 수 있다. 전용 키보드 로그 스크롤과 최신 위치 클릭 후 로그 포커스 이동은 지원하지 않는다.
+
+`tail_motion(true)`를 설정하면 새 행을 처음부터 전체 높이로 배치하고 기존 행의 위치와 새 행의 위치·불투명도를 전환한다. 기본 동작은 기존 높이 전환이다. 직접 만든 행에 `AgentReply`를 넣으면 대기부터 답변까지 같은 효과를 사용할 수 있다.
 
 ## Input과 Textarea 재비교
 

@@ -8,12 +8,12 @@ mod preview;
 mod table;
 mod toggle;
 
-pub use button::{Button, ButtonSize, ButtonVariant};
+pub use button::{Button, ButtonSize, ButtonStyle, ButtonVariant};
 pub use card::{Card, CardHeader};
-pub use dialog::{AlertDialog, Dialog};
+pub use dialog::{AlertDialog, Dialog, DialogHandle, DialogStyle};
 pub use input::{Input, Textarea};
 pub use label::Label;
-pub use menu::{DropdownMenu, Select};
+pub use menu::{DropdownMenu, MenuRow, Select};
 pub use table::{
     CellAlign, SortDirection, Table, TableColumn, TableDensity, TableRow, TableVariant,
 };

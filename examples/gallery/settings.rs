@@ -3,7 +3,7 @@ use charlotte_gpui::{
     Button, ButtonSize, ButtonVariant, Card, CheckState, Checkbox, ControlSize, Input, InputState,
     Switch, TextEvent, Textarea, TextareaState, Theme,
 };
-use gpui::{App, Context, Entity, SharedString, Window, div, prelude::*};
+use gpui::{App, Context, Entity, Focusable, SharedString, Window, div, prelude::*, px};
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -305,6 +305,89 @@ impl Render for Settings {
                             .animate_width(true)
                             .disabled(!dirty || validate_name(&self.draft.name).is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    ),
+            )
+    }
+}
+
+pub struct FieldDemo {
+    pub theme: Theme,
+    name: Entity<InputState>,
+    message: Entity<TextareaState>,
+}
+
+impl FieldDemo {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            theme: Theme::light(),
+            name: cx.new(|cx| {
+                InputState::builder()
+                    .default_value("Charlotte")
+                    .build(window, cx)
+            }),
+            message: cx.new(|cx| {
+                TextareaState::builder()
+                    .placeholder("Select text or move the caret, then insert a name.")
+                    .build(window, cx)
+            }),
+        }
+    }
+}
+
+impl Render for FieldDemo {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let message = self.message.clone();
+        let name = self.name.clone();
+        Card::new()
+            .theme(theme)
+            .mt_6()
+            .child(Card::header("Edit at the caret").theme(theme))
+            .child(
+                Card::content()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        Input::new("name", &self.name)
+                            .theme(theme)
+                            .label("Name")
+                            .show_check(false)
+                            .min_height(px(38.)),
+                    )
+                    .child(
+                        Textarea::new("message", &self.message)
+                            .theme(theme)
+                            .label("Message")
+                            .min_height(px(108.)),
+                    ),
+            )
+            .child(
+                Card::divided_footer(theme)
+                    .gap_3()
+                    .child(
+                        Button::new("select-all")
+                            .theme(theme)
+                            .variant(ButtonVariant::Ghost)
+                            .label("Select all")
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.message.update(cx, |s, cx| {
+                                    s.set_selected_range(0..s.value(cx).len(), cx);
+                                    s.focus_handle(cx).focus(w, cx);
+                                });
+                            })),
+                    )
+                    .child(
+                        Button::new("insert")
+                            .theme(theme)
+                            .label("Insert name")
+                            .on_click(move |_, w, cx| {
+                                let text = name.read(cx).value(cx);
+                                message.update(cx, |s, cx| {
+                                    s.insert(text, w, cx);
+                                    s.focus_handle(cx).focus(w, cx);
+                                });
+                            }),
                     ),
             )
     }

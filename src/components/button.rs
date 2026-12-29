@@ -4,9 +4,9 @@
 use std::{f32::consts::TAU, time::Instant};
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, MouseButton,
-    MouseMoveEvent, PathBuilder, Role, SharedString, Window, canvas, div, point, prelude::*, px,
-    transparent_black, white,
+    AnyElement, App, ClickEvent, Edges, ElementId, FocusHandle, FontWeight, Hsla, MouseButton,
+    MouseMoveEvent, PathBuilder, Pixels, Role, SharedString, Window, canvas, div, point,
+    prelude::*, px, transparent_black, white,
 };
 
 use crate::{
@@ -88,6 +88,18 @@ impl ButtonSize {
     }
 }
 
+/// Overrides for a button's size and disabled appearance. Unset values follow
+/// the variant, size and icon. Height includes padding and border.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ButtonStyle {
+    pub borderless: bool,
+    pub padding: Option<Edges<Pixels>>,
+    pub height: Option<Pixels>,
+    pub disabled_background: Option<Hsla>,
+    pub disabled_foreground: Option<Hsla>,
+    pub disabled_opacity: Option<f32>,
+}
+
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// A controlled button. Keep the ID stable across loading and label changes.
@@ -98,6 +110,7 @@ pub struct Button {
     theme: Theme,
     variant: ButtonVariant,
     size: ButtonSize,
+    style: ButtonStyle,
     label: Option<SharedString>,
     aria_label: Option<SharedString>,
     icon: Option<AnyElement>,
@@ -126,6 +139,7 @@ impl Button {
             theme: Theme::default(),
             variant: ButtonVariant::Default,
             size: ButtonSize::Default,
+            style: ButtonStyle::default(),
             label: None,
             aria_label: None,
             icon: None,
@@ -154,6 +168,28 @@ impl Button {
         self.size = size;
         self
     }
+    pub fn style(mut self, style: ButtonStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    fn metrics(&self) -> (Pixels, Edges<Pixels>, bool) {
+        let horizontal = px(if self.variant == ButtonVariant::Link {
+            0.
+        } else {
+            self.size.padding(self.icon.is_some())
+        });
+        (
+            self.style.height.unwrap_or(px(self.size.height())),
+            self.style.padding.unwrap_or(Edges {
+                left: horizontal,
+                right: horizontal,
+                ..Default::default()
+            }),
+            self.variant == ButtonVariant::Outline && !self.style.borderless,
+        )
+    }
+
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
         self
@@ -342,11 +378,15 @@ impl RenderOnce for Button {
         let (bg, fg) = variant.colors(theme, hover);
         let link = variant == ButtonVariant::Link;
         let small = self.size == ButtonSize::Xs;
-        let height = self.size.height();
-        let padding = if link {
-            0.
+        let (height, padding, border) = self.metrics();
+        let height = f32::from(height);
+        let (bg, fg) = if enabled {
+            (bg, fg)
         } else {
-            self.size.padding(self.icon.is_some())
+            (
+                self.style.disabled_background.unwrap_or(bg),
+                self.style.disabled_foreground.unwrap_or(fg),
+            )
         };
         let text = self.loading_text.clone().filter(|_| self.loading);
         let replace_content = text.is_some() || (self.loading && self.size.square());
@@ -371,7 +411,7 @@ impl RenderOnce for Button {
             .gap(px(8.))
             .relative()
             .top(px(offset))
-            .px(px(padding))
+            .map(|el| crate::padded(el, padding))
             .when(self.loading, |row| row.child(spinner(angle, fg)))
             .when_some(self.icon.filter(|_| !replace_content), |row, icon| {
                 row.child(
@@ -480,7 +520,7 @@ impl RenderOnce for Button {
                 root.shadow(vec![theme::shadow(0.1)])
             }
             ButtonVariant::Outline => root
-                .border_1()
+                .when(border, |el| el.border_1())
                 .border_color(if hover {
                     theme.foreground.opacity(0.3)
                 } else {
@@ -496,7 +536,7 @@ impl RenderOnce for Button {
                 .when_some(self.focus.filter(|f| f.is_focused(window)), |el, f| {
                     el.track_focus(&f.tab_stop(false))
                 })
-                .opacity(0.5)
+                .opacity(self.style.disabled_opacity.unwrap_or(0.5).clamp(0., 1.))
                 .cursor_not_allowed();
         }
 
@@ -652,5 +692,35 @@ mod tests {
         assert_eq!(state.target, None);
         assert_eq!(state.slide.value, 1.);
         assert_eq!(state.angle, 0.);
+    }
+}
+
+#[cfg(test)]
+mod style_tests {
+    use super::*;
+    #[test]
+    fn custom_metrics_override_only_requested_defaults() {
+        let button = Button::new("action")
+            .variant(ButtonVariant::Outline)
+            .size(ButtonSize::Lg);
+        assert_eq!(
+            button.metrics(),
+            (
+                px(44.),
+                Edges {
+                    left: px(24.),
+                    right: px(24.),
+                    ..Default::default()
+                },
+                true
+            )
+        );
+        let button = button.style(ButtonStyle {
+            borderless: true,
+            height: Some(px(38.)),
+            padding: Some(px(7.).into()),
+            ..Default::default()
+        });
+        assert_eq!(button.metrics(), (px(38.), px(7.).into(), false));
     }
 }

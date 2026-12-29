@@ -29,6 +29,8 @@ pub struct Input {
     trailing: Option<AnyElement>,
     label_action: Option<AnyElement>,
     validate: Option<Validator>,
+    show_check: bool,
+    min_height: Pixels,
     required: bool,
     disabled: bool,
 }
@@ -45,6 +47,8 @@ impl Input {
             trailing: None,
             label_action: None,
             validate: None,
+            show_check: true,
+            min_height: px(45.),
             required: false,
             disabled: false,
         }
@@ -85,6 +89,20 @@ impl Input {
         self
     }
 
+    /// Show a check on nonempty values without an error (default true).
+    /// Hiding the check leaves error indicators and hints enabled.
+    pub fn show_check(mut self, show: bool) -> Self {
+        self.show_check = show;
+        self
+    }
+
+    /// Minimum field height including its border, excluding the label and hint.
+    /// Defaults to 45px.
+    pub fn min_height(mut self, height: Pixels) -> Self {
+        self.min_height = height.max(px(0.));
+        self
+    }
+
     /// Show the required marker. The app owns validation and submission.
     pub fn required(mut self, required: bool) -> Self {
         self.required = required;
@@ -105,6 +123,16 @@ enum Status {
     Editing,
     Valid,
     Error(SharedString),
+}
+
+impl Status {
+    fn badge(&self, show_check: bool) -> Option<bool> {
+        match self {
+            Self::Error(_) => Some(true),
+            Self::Valid if show_check => Some(false),
+            _ => None,
+        }
+    }
 }
 
 fn status(value: &str, error: Option<SharedString>, touched: bool, focused: bool) -> Status {
@@ -300,13 +328,7 @@ impl RenderOnce for Input {
         } else {
             theme.primary
         };
-        let icon = if invalid {
-            Some(true)
-        } else if status == Status::Valid {
-            Some(false)
-        } else {
-            None
-        };
+        let icon = status.badge(self.show_check);
         let message = match status {
             Status::Error(error) => Some((error, true)),
             Status::Empty => self
@@ -337,7 +359,7 @@ impl RenderOnce for Input {
             .flex()
             .items_center()
             .w_full()
-            .min_h(px(45.))
+            .min_h(self.min_height)
             .on_prepaint(move |rect, _, cx| {
                 preview::record(cx, rect, Kind::Input, || {
                     if value.is_empty() {
@@ -406,7 +428,8 @@ impl RenderOnce for Input {
                             .px_3()
                             .line_height(px(22.5))
                             .py(px(10.))
-                            .min_h(px(43.)),
+                            .when(self.min_height < px(45.), |el| el.h_auto().py_0())
+                            .min_h((self.min_height - px(2.)).max(px(0.))),
                     ),
             )
             .child(
@@ -511,6 +534,7 @@ pub struct Textarea {
     invalid: bool,
     disabled: bool,
     resizable: bool,
+    min_height: Pixels,
 }
 
 impl Textarea {
@@ -522,6 +546,7 @@ impl Textarea {
             theme: Theme::default(),
             invalid: false,
             resizable: true,
+            min_height: px(64.),
             disabled: false,
         }
     }
@@ -533,6 +558,13 @@ impl Textarea {
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = label.into();
+        self
+    }
+
+    /// Minimum field height including its border, excluding the label.
+    /// Defaults to 64px and also limits manual resizing.
+    pub fn min_height(mut self, height: Pixels) -> Self {
+        self.min_height = height.max(px(0.));
         self
     }
 
@@ -564,14 +596,18 @@ struct TextareaLayout {
 }
 
 impl TextareaLayout {
-    fn drag_to(&mut self, y: Pixels) {
+    fn drag_to(&mut self, y: Pixels, min_height: Pixels) {
         if let Some((start, height)) = self.drag {
-            self.height = Some((height + y - start).max(px(64.)));
+            self.height = Some((height + y - start).max(min_height));
         }
     }
 }
 
-fn resize_handle(layout: Entity<TextareaLayout>, theme: Theme) -> impl IntoElement {
+fn resize_handle(
+    layout: Entity<TextareaLayout>,
+    theme: Theme,
+    min_height: Pixels,
+) -> impl IntoElement {
     let paint = layout.clone();
     let up = layout.clone();
     let outside = layout.clone();
@@ -619,7 +655,7 @@ fn resize_handle(layout: Entity<TextareaLayout>, theme: Theme) -> impl IntoEleme
                             if phase.capture() {
                                 paint.update(cx, |s, cx| {
                                     if event.dragging() {
-                                        s.drag_to(event.position.y)
+                                        s.drag_to(event.position.y, min_height)
                                     } else {
                                         s.drag = None
                                     }
@@ -663,7 +699,7 @@ impl RenderOnce for Textarea {
         let field = div()
             .id("field")
             .relative()
-            .min_h(px(64.))
+            .min_h(self.min_height)
             .w_full()
             .border_1()
             .border_color(theme.input)
@@ -722,9 +758,13 @@ impl RenderOnce for Textarea {
                     .line_height(px(if compact { 24. } else { 20. }))
                     // NativeTextarea already insets its editor by 10px / 8px.
                     .px(px(2.))
-                    .when_some(height, |el, h| el.h(h - px(2.))),
+                    .when_some(height, |el, h| {
+                        el.h((h.max(self.min_height) - px(2.)).max(px(0.)))
+                    }),
             )
-            .when(self.resizable, |el| el.child(resize_handle(layout, theme)))
+            .when(self.resizable, |el| {
+                el.child(resize_handle(layout, theme, self.min_height))
+            })
             .on_prepaint(move |bounds, _, cx| {
                 preview::record(cx, bounds, Kind::Textarea, || text.read(cx).value());
                 measure.update(cx, |s, _| s.measured = bounds.size.height)
@@ -765,15 +805,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hiding_the_check_preserves_validation_errors() {
+        let valid = status("Charlotte", None, false, false);
+        assert_eq!(valid.badge(true), Some(false));
+        assert_eq!(valid.badge(false), None);
+        let error = status("x", Some("Too short".into()), true, false);
+        assert_eq!(error.badge(false), Some(true));
+    }
+
+    #[test]
     fn resize_keeps_minimum_and_does_not_accumulate_drag_deltas() {
         let mut layout = TextareaLayout {
             drag: Some((px(50.), px(64.))),
             ..Default::default()
         };
-        layout.drag_to(px(100.));
+        layout.drag_to(px(100.), px(64.));
         assert_eq!(layout.height, Some(px(114.)));
-        layout.drag_to(px(20.));
+        layout.drag_to(px(20.), px(64.));
         assert_eq!(layout.height, Some(px(64.)));
+        layout.drag_to(px(20.), px(108.));
+        assert_eq!(layout.height, Some(px(108.)));
     }
 
     #[test]

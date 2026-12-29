@@ -42,6 +42,7 @@ enum Page {
 
 struct Gallery {
     settings: Entity<Settings>,
+    fields: Entity<settings::FieldDemo>,
     page: Page,
     #[cfg(feature = "labs")]
     lab: usize,
@@ -180,6 +181,10 @@ impl Render for Gallery {
                                         });
                                         this.overlays.update(cx, |overlays, cx| {
                                             overlays.theme = palette;
+                                            cx.notify();
+                                        });
+                                        this.fields.update(cx, |fields, cx| {
+                                            fields.theme = palette;
                                             cx.notify();
                                         });
                                         this.settings.update(cx, |settings, cx| {
@@ -325,6 +330,25 @@ impl Render for Gallery {
                         .p_6()
                         .child(self.glass.clone()),
                 )
+                .child(self.fields.clone())
+                .child(
+                    div().mt_4().child(
+                        Button::new("compact")
+                            .theme(t)
+                            .variant(Variant::Outline)
+                            .label("Compact action")
+                            .style(charlotte_gpui::ButtonStyle {
+                                borderless: true,
+                                padding: Some(gpui::Edges::all(px(6.))),
+                                height: Some(px(32.)),
+                                ..Default::default()
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.last = "Compact";
+                                cx.notify();
+                            })),
+                    ),
+                )
             });
         #[cfg(feature = "labs")]
         let content = content.when(self.page == Page::Labs, |el| {
@@ -393,6 +417,7 @@ fn main() {
                 window.set_window_title("Charlotte Gallery");
                 let (host, stack) = OverlayHost::new(window, cx);
                 let view = cx.new(|cx| Gallery {
+                    fields: cx.new(|cx| settings::FieldDemo::new(window, cx)),
                     settings: cx.new(|cx| Settings::new(window, cx)),
                     page: Page::Settings,
                     host,

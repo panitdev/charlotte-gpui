@@ -1,14 +1,17 @@
 //! Streaming is presentation only. The app owns the source strings, queue and
 //! cancellation. Rebuild with the same IDs as chunks arrive.
-use crate::{Button, ButtonSize, ButtonVariant, TextareaState, Theme, motion};
+use super::{ChatComposer, ComposerStyle};
+use crate::{
+    BoundsObserver, Button, ButtonSize, ButtonVariant, Part, TextareaState, Theme, measured, motion,
+};
 use gpui::{
-    AnyElement, App, ElementId, Entity, HighlightStyle, ScrollHandle, SharedString, StyledText,
-    Window, div, point, prelude::*, px, relative, rgb,
+    AnyElement, App, Corners, Edges, ElementId, Entity, HighlightStyle, Pixels, ScrollHandle,
+    SharedString, StyledText, Window, div, point, prelude::*, px, relative, rgb,
 };
 use gpui_component::ElementExt;
 use std::{
-    cell::RefCell,
-    collections::{HashSet, VecDeque},
+    cell::{OnceCell, RefCell},
+    collections::{HashMap, HashSet, VecDeque},
     ops::Range,
     rc::Rc,
     time::Instant,
@@ -109,9 +112,9 @@ struct Pacer {
 }
 
 impl Pacer {
-    fn new(source: SharedString) -> Self {
+    fn new(source: SharedString, start: Instant) -> Self {
         Self {
-            start: Instant::now(),
+            start,
             shown: source.len(),
             source,
             arrivals: VecDeque::new(),
@@ -255,9 +258,11 @@ fn word_end(text: &str, n: usize, streaming: bool) -> usize {
 
 type WordHighlights = Vec<(Range<usize>, HighlightStyle)>;
 
+type RenderAnswer = Box<dyn FnOnce(SharedString, WordHighlights) -> AnyElement>;
+
 enum TextRenderer {
     Prefix(Box<dyn FnOnce(SharedString) -> AnyElement>),
-    Fading(Box<dyn FnOnce(SharedString, WordHighlights) -> AnyElement>),
+    Fading(RenderAnswer),
 }
 
 /// Shows history and edits immediately, pacing only appended text. Call
@@ -321,10 +326,17 @@ impl StreamText {
 
 impl RenderOnce for StreamText {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(self.id, cx, |_, _| Pacer::new(self.text.clone()));
+        self.render_at(Instant::now(), window, cx)
+    }
+}
+
+impl StreamText {
+    fn render_at(self, frame: Instant, window: &mut Window, cx: &mut App) -> AnyElement {
+        let state =
+            window.use_keyed_state(self.id, cx, |_, _| Pacer::new(self.text.clone(), frame));
         let instant = self.instant || cx.reduce_motion();
         state.update(cx, |p, _| {
-            let now = p.start.elapsed().as_secs_f32() * 1000.;
+            let now = frame.saturating_duration_since(p.start).as_secs_f32() * 1000.;
             p.update(self.text, now, self.streaming, instant, self.options);
             if p.shown < p.source.len()
                 || (!p.fades.is_empty() && !matches!(self.renderer, Some(TextRenderer::Prefix(_))))
@@ -501,7 +513,7 @@ struct Fold {
 }
 
 impl Fold {
-    fn new(mode: AgentThinkingMode) -> Self {
+    fn new(mode: AgentThinkingMode, start: Instant) -> Self {
         Self {
             own: mode,
             mode,
@@ -510,7 +522,7 @@ impl Fold {
             mask: Tween::default(),
             chevron: Tween::fixed(f32::from(mode != AgentThinkingMode::Collapsed)),
             until: 0.,
-            start: Instant::now(),
+            start,
         }
     }
 
@@ -563,15 +575,26 @@ fn disclosure_arrow(progress: f32, color: gpui::Hsla) -> impl IntoElement {
 
 impl RenderOnce for AgentStep {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.render_at(Instant::now(), window, cx)
+    }
+}
+
+impl AgentStep {
+    fn render_at(
+        self,
+        frame: Instant,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement + use<> {
         let state = window.use_keyed_state((self.id.clone(), "mode"), cx, |_, _| {
-            Fold::new(self.mode.unwrap_or_default())
+            Fold::new(self.mode.unwrap_or_default(), frame)
         });
         let mode = self.mode.unwrap_or(state.read(cx).own);
         let expanded = mode != AgentThinkingMode::Collapsed;
         let cap = 22. * self.lines as f32 + 4.;
         let reduced = cx.reduce_motion();
         let (height, angle, fade, moving) = state.update(cx, |s, _| {
-            let now = s.start.elapsed().as_secs_f32();
+            let now = frame.saturating_duration_since(s.start).as_secs_f32();
             s.update(now, mode, cap, reduced);
             (
                 s.height.at(now),
@@ -1136,6 +1159,9 @@ impl RenderOnce for AgentRun {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod poll_tests;
+
 #[cfg(test)]
 mod run_motion_tests {
     use super::*;
@@ -1180,7 +1206,7 @@ mod run_motion_tests {
 
     #[test]
     fn fold_retargets_wrap_without_restarting_and_reduced_motion_snaps() {
-        let mut fold = Fold::new(AgentThinkingMode::Collapsed);
+        let mut fold = Fold::new(AgentThinkingMode::Collapsed, Instant::now());
         fold.full = 132.;
         fold.update(0., AgentThinkingMode::Expanded, 44., false);
         let mid = fold.height.at(0.15);
@@ -1271,6 +1297,7 @@ struct Follow {
     composer: Option<DraftBounds>,
     pending: Option<(SharedString, DraftBounds)>,
     flight: Option<Flight>,
+    tail: Option<Tail>,
 }
 
 impl Follow {
@@ -1290,11 +1317,125 @@ impl Follow {
         self.returning = None;
         self.flight = None;
         self.pending = None;
+        self.tail = None;
         cx.notify();
     }
 }
 
 type ChatBounds = gpui::Bounds<gpui::Pixels>;
+
+// The 280ms, zero-bounce spring reaches 0.1% remaining at the deadline.
+fn tail_rest(start: Instant, now: Instant, reduced: bool) -> f32 {
+    let elapsed = now.saturating_duration_since(start).as_secs_f32();
+    if reduced || elapsed >= 0.28 {
+        return 0.;
+    }
+    let x = elapsed * (9.233414 / 0.28);
+    (1. + x) * (-x).exp()
+}
+
+struct Tail {
+    start: Instant,
+    rest: f32,
+    rows: HashMap<ElementId, Rc<Slide>>,
+}
+
+// Capture the old painted top, then invert this frame's layout change once.
+// Later changes in height (streaming, rewrap) do not restart the slide.
+struct Slide {
+    old_top: Option<gpui::Pixels>,
+    distance: OnceCell<gpui::Pixels>,
+    fade: f32,
+}
+
+impl Slide {
+    fn offset(&self, bounds: ChatBounds, clip: ChatBounds, rest: f32) -> gpui::Pixels {
+        let distance = self.distance.get_or_init(|| match self.old_top {
+            Some(top) => (top - bounds.top()).clamp(px(0.), clip.size.height),
+            // A short rise, limited by the room under the row so that even
+            // the final line is inside the log mask from the first frame.
+            None => (clip.bottom() - bounds.bottom()).clamp(px(0.), px(24.)),
+        });
+        *distance * rest
+    }
+}
+
+impl Follow {
+    fn update_tail(
+        &mut self,
+        rows: &[(ElementId, bool)],
+        history: usize,
+        now: Instant,
+        enabled: bool,
+        reduced: bool,
+    ) {
+        if !enabled {
+            self.tail = None;
+            return;
+        }
+        if !reduced && self.rows != rows && !self.rows.is_empty() {
+            let old: HashMap<_, _> = self
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(i, (id, _))| (id, i))
+                .collect();
+            // Rows loaded before the first known item are history.
+            let first = rows
+                .iter()
+                .position(|(id, _)| old.contains_key(id))
+                .unwrap_or(rows.len());
+            let after = history.max(first);
+            if rows.iter().skip(after).any(|(id, _)| !old.contains_key(id)) {
+                let mut moves = HashMap::new();
+                for (i, (id, _)) in rows.iter().enumerate().skip(first) {
+                    if self.flight.as_ref().is_some_and(|f| f.id == *id) {
+                        continue;
+                    }
+                    let (old_top, fade) = if let Some(&ix) = old.get(id) {
+                        let Some(bounds) = self.scroll.bounds_for_item(ix) else {
+                            continue;
+                        };
+                        let mut top = bounds.top() + self.scroll.offset().y;
+                        let mut fade = 0.;
+                        // Interrupt at the last painted position, even when
+                        // another message arrives during this one's fade.
+                        if let Some(tail) = &self.tail
+                            && let Some(row) = tail.rows.get(id)
+                        {
+                            top += row.distance.get().copied().unwrap_or_default() * tail.rest;
+                            fade = row.fade * tail.rest;
+                        }
+                        (Some(top), fade)
+                    } else if i >= after {
+                        (None, 1.)
+                    } else {
+                        continue;
+                    };
+                    moves.insert(
+                        id.clone(),
+                        Rc::new(Slide {
+                            old_top,
+                            fade,
+                            distance: OnceCell::new(),
+                        }),
+                    );
+                }
+                self.tail = Some(Tail {
+                    start: now,
+                    rest: 1.,
+                    rows: moves,
+                });
+            }
+        }
+        if let Some(tail) = &mut self.tail {
+            tail.rest = tail_rest(tail.start, now, reduced);
+            if tail.rest == 0. {
+                self.tail = None;
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct DraftBounds {
@@ -1317,7 +1458,9 @@ fn mix(a: f32, b: f32, p: f32) -> f32 {
 #[derive(Clone)]
 struct Flight {
     id: ElementId,
+    defer_replies: bool,
     start: Instant,
+    elapsed_ms: f32,
     from: DraftBounds,
     destination: Rc<std::cell::Cell<Option<ChatBounds>>>,
 }
@@ -1327,22 +1470,106 @@ fn prompt_fill(t: Theme) -> gpui::Hsla {
         .blend(gpui::Hsla::from(rgb(0x4098ef)).opacity(0.32))
 }
 
-fn prompt(text: SharedString, t: Theme) -> gpui::Div {
-    div()
-        .rounded(px(24.))
-        .px_4()
-        .py_3()
-        .line_height(px(20.))
-        .bg(prompt_fill(t))
-        .max_w(relative(0.86))
-        .child(text)
+/// Bubble layout for a user prompt or built-in agent reply.
+#[derive(Clone, Copy, Debug)]
+pub struct BubbleStyle {
+    /// Final fill. None uses the theme's prompt tint or reply surface.
+    pub background: Option<gpui::Hsla>,
+    pub foreground: Option<gpui::Hsla>,
+    /// Initial thinking dot color for agent replies.
+    pub thinking: Option<gpui::Hsla>,
+    pub corners: Corners<Pixels>,
+    /// None keeps 1rem horizontal and 0.75rem vertical padding.
+    /// The thinking and typing indicators retain their own insets.
+    pub padding: Option<Edges<Pixels>>,
+    /// Fraction of available width, further limited by max_width.
+    pub width_fraction: f32,
+    pub max_width: Option<Pixels>,
+    pub line_height: Option<Pixels>,
+}
+
+impl Default for BubbleStyle {
+    fn default() -> Self {
+        Self {
+            background: None,
+            foreground: None,
+            thinking: None,
+            corners: px(24.).into(),
+            padding: None,
+            width_fraction: 0.86,
+            max_width: None,
+            line_height: None,
+        }
+    }
+}
+
+impl BubbleStyle {
+    fn thinking_color(self) -> gpui::Hsla {
+        self.thinking.unwrap_or_else(|| rgb(0xd97853).into())
+    }
+
+    fn content(self, el: gpui::Div) -> gpui::Div {
+        el.px_4()
+            .py_3()
+            .when_some(self.padding, crate::padded)
+            .when_some(self.foreground, |el, c| el.text_color(c))
+            .when_some(self.line_height, |el, h| el.line_height(h))
+    }
+    fn fraction(self) -> gpui::DefiniteLength {
+        relative(self.width_fraction.clamp(0., 1.))
+    }
+}
+
+/// Presentation of a bounded log. Custom turns retain their own styling.
+#[derive(Clone, Copy, Debug)]
+pub struct ChatStyle {
+    pub max_width: Pixels,
+    /// Log padding, including the horizontal gutters.
+    pub insets: Option<Edges<Pixels>>,
+    /// Uniform spacing between rows. None preserves role-dependent spacing.
+    pub row_gap: Option<Pixels>,
+    pub user: BubbleStyle,
+    pub agent: BubbleStyle,
+    pub selectable: bool,
+    /// Offset right and up from bottom center. None hides the jump button.
+    pub jump: Option<gpui::Point<gpui::AbsoluteLength>>,
+    pub top_fade: bool,
+}
+
+impl Default for ChatStyle {
+    fn default() -> Self {
+        Self {
+            max_width: px(736.),
+            insets: None,
+            row_gap: None,
+            user: Default::default(),
+            agent: Default::default(),
+            selectable: false,
+            jump: Some(point(px(0.).into(), gpui::rems(0.5).into())),
+            top_fade: true,
+        }
+    }
+}
+
+fn prompt(text: SharedString, t: Theme, style: ChatStyle) -> gpui::Div {
+    let bubble = style.user;
+    let line = bubble.line_height.unwrap_or(px(20.));
+    let el = crate::rounded(bubble.content(div().line_height(line)), bubble.corners)
+        .bg(bubble.background.unwrap_or_else(|| prompt_fill(t)))
+        .max_w(bubble.fraction());
+    if style.selectable {
+        el.child(
+            gpui_component::label::Label::new(text)
+                .selectable(true)
+                .line_height(line)
+                .text_color(bubble.foreground.unwrap_or(t.foreground)),
+        )
+    } else {
+        el.child(text)
+    }
 }
 
 impl Flight {
-    fn age(&self) -> f32 {
-        self.start.elapsed().as_secs_f32() * 1000.
-    }
-
     fn oversized(&self, viewport: ChatBounds) -> bool {
         self.destination
             .get()
@@ -1353,7 +1580,7 @@ impl Flight {
         let run = f32::from(to.left() - self.from.form.left());
         let rise = f32::from(self.from.form.top() - to.top());
         let bend = ((run / rise.max(1.) - 1.) / 3.).clamp(0., 1.);
-        let across = lift(self.age());
+        let across = lift(self.elapsed_ms);
         (across, across.powf(1. + 2.5 * bend))
     }
 
@@ -1372,25 +1599,38 @@ impl Flight {
                 return 1.;
             }
         }
-        phase(self.age(), 40., 80.)
+        phase(self.elapsed_ms, 40., 80.)
     }
 
     // Only the clip and background resize. Rewrapping the message mid-flight
     // would change line breaks and make its destination jump.
-    fn overlay(&self, viewport: ChatBounds, text: SharedString, t: Theme) -> gpui::Div {
+    fn overlay(
+        &self,
+        viewport: ChatBounds,
+        text: SharedString,
+        t: Theme,
+        style: ChatStyle,
+        composer: ComposerStyle,
+        full_height: bool,
+    ) -> gpui::Div {
+        let bubble = style.user;
         let DraftBounds { form, field } = self.from;
         let to = self.destination.get().unwrap_or(form);
         let (across, up) = self.progress(to);
         let width = mix(self.widths(to).0, to.size.width.into(), across);
-        let height = mix(form.size.height.into(), to.size.height.into(), across);
+        let height = if full_height {
+            to.size.height.into()
+        } else {
+            mix(form.size.height.into(), to.size.height.into(), across)
+        };
         let x = form.left() - viewport.left() + (to.left() - form.left()) * across;
         let y = form.top() - viewport.top() + (to.top() - form.top()) * up;
         let same_line = self.destination.get().is_none()
             || to.size.height <= px(44.) && to.size.width <= field.size.width + px(32.);
         let (dx, dy) = if same_line {
             (
-                field.left() - form.left() - px(16.),
-                field.top() - form.top() + px(4. - 12.),
+                field.left() - form.left() - bubble.padding.map_or(px(16.), |p| p.left),
+                field.top() - form.top() - bubble.padding.map_or(px(12.), |p| p.top),
             )
         } else {
             (px(0.), (form.size.height - to.size.height).min(px(0.)))
@@ -1401,18 +1641,34 @@ impl Flight {
             .top(y)
             .w(px(width))
             .h(px(height))
-            .overflow_hidden()
-            .rounded(px(mix(14., 24., across)))
-            .bg(t.card.blend(prompt_fill(t).opacity(across)))
+            .when(!full_height, |el| el.overflow_hidden())
+            .map(|el| {
+                let a = composer.corners;
+                let b = bubble.corners;
+                crate::rounded(
+                    el,
+                    Corners {
+                        top_left: a.top_left + (b.top_left - a.top_left) * across,
+                        top_right: a.top_right + (b.top_right - a.top_right) * across,
+                        bottom_left: a.bottom_left + (b.bottom_left - a.bottom_left) * across,
+                        bottom_right: a.bottom_right + (b.bottom_right - a.bottom_right) * across,
+                    },
+                )
+            })
+            .bg(t.card.blend(
+                bubble
+                    .background
+                    .unwrap_or_else(|| prompt_fill(t))
+                    .opacity(across),
+            ))
             .child(
                 div()
                     .absolute()
                     .left(dx * (1. - across))
                     .top(dy * (1. - across))
                     .w(to.size.width)
-                    .px_4()
-                    .py_3()
                     .line_height(px(20.))
+                    .map(|el| bubble.content(el))
                     .child(text),
             )
     }
@@ -1446,7 +1702,10 @@ fn fresh_start(
 
 #[derive(IntoElement)]
 struct ChatTurn {
+    now: Instant,
+    style: BubbleStyle,
     start: Option<Instant>,
+    tail_motion: bool,
     body: ChatBody,
     gap: f32,
     theme: Theme,
@@ -1555,17 +1814,21 @@ fn typing_fill(bounds: ChatBounds, radius: f32, color: gpui::Hsla, window: &mut 
     }
 }
 
-fn dots(t: Theme, typing: f32, answer: Option<f32>) -> gpui::Div {
+fn dots(t: Theme, initial: gpui::Hsla, typing: f32, answer: Option<f32>) -> gpui::Div {
     let spread = motion::cubic_bezier((typing - 95.) / 220., [0.35, 0., 0.25, 1.]);
     let exit = answer.unwrap_or(0.);
     let scale = 1. - 0.5 * motion::ease(exit / 140.);
     let shrink = motion::cubic_bezier(typing / 160., EASE_OUT);
-    let color = gpui::Hsla::from(rgb(0xd97853)).blend(
+    let color = initial.blend(
         t.muted_foreground
             .opacity(motion::cubic_bezier(typing / 110., EASE_OUT)),
     );
-    div()
-        .absolute()
+    let dots = div();
+    #[cfg(all(test, target_os = "linux"))]
+    let dots = dots.on_children_prepainted(|b, _, _| {
+        reply_tests::FRAME.with_borrow_mut(|f| f.dots = b.to_vec())
+    });
+    dots.absolute()
         .inset_0()
         .opacity(1. - motion::ease(exit / 125.))
         .children((0..3).map(|i| {
@@ -1600,6 +1863,8 @@ fn dots(t: Theme, typing: f32, answer: Option<f32>) -> gpui::Div {
 }
 
 struct ReplyFrame {
+    renderer: Option<RenderAnswer>,
+    style: BubbleStyle,
     thinking_label: SharedString,
     responding_label: SharedString,
     t: Theme,
@@ -1613,6 +1878,8 @@ struct ReplyFrame {
 impl ReplyFrame {
     fn render(self, shown: SharedString, highlights: WordHighlights) -> gpui::Div {
         let Self {
+            renderer,
+            style,
             thinking_label,
             responding_label,
             t,
@@ -1635,13 +1902,31 @@ impl ReplyFrame {
         let measuring = fresh && layout.row > 0.;
         let width = layout.width.at(ms);
         let height = layout.height.at(ms);
-        let fill = t.background.blend(t.foreground.opacity(0.06));
+        let fill = style
+            .background
+            .unwrap_or_else(|| t.background.blend(t.foreground.opacity(0.06)));
         let mut shell = div()
             .relative()
             .overflow_hidden()
-            .rounded(px(24.))
+            .map(|el| crate::rounded(el, style.corners))
             .when(measuring, |el| el.w(px(width)).h(px(height)));
-        let mut content = div().max_w(relative(0.86)).px_4().py_3().min_w_0();
+        #[cfg(all(test, target_os = "linux"))]
+        {
+            reply_tests::FRAME.with_borrow_mut(|f| {
+                f.text = shown.clone();
+                f.fades = highlights.clone();
+            });
+            shell =
+                shell.on_prepaint(|b, _, _| reply_tests::FRAME.with_borrow_mut(|f| f.bubble = b));
+        }
+        // Dot and outline geometry is relative to the indicator's own
+        // insets. Compact answer padding must not collapse that canvas.
+        let mut content = div().max_w(style.fraction()).min_w_0();
+        content = if shown.is_empty() {
+            content.px_4().py_3()
+        } else {
+            style.content(content)
+        };
         if thinking {
             let seed = if animate {
                 motion::cubic_bezier((ms - 65.) / 280., EASE_OUT)
@@ -1667,6 +1952,15 @@ impl ReplyFrame {
                 .border_color(t.border)
                 .opacity((outline / 0.45).min(1.));
             let radius = 4.5 * mix(0.12, 1., seed);
+            #[cfg(all(test, target_os = "linux"))]
+            {
+                shell = shell.on_children_prepainted(|b, _, _| {
+                    reply_tests::FRAME.with_borrow_mut(|f| {
+                        f.outline = b[1];
+                        f.seed = b[2];
+                    })
+                });
+            }
             shell = shell.child(line).child(
                 div()
                     .absolute()
@@ -1674,7 +1968,7 @@ impl ReplyFrame {
                     .rounded_full()
                     .left(px(22. - radius))
                     .top(px(22. - radius))
-                    .bg(rgb(0xd97853))
+                    .bg(style.thinking_color())
                     .opacity(seed * (0.62 + 0.38 * pulse)),
             );
             let label = if animate {
@@ -1730,7 +2024,7 @@ impl ReplyFrame {
                         div()
                             .absolute()
                             .inset_0()
-                            .rounded(px(24.))
+                            .map(|el| crate::rounded(el, style.corners))
                             .border_1()
                             .border_color(t.border)
                             .opacity(1. - motion::cubic_bezier(typing / 300., EASE_OUT)),
@@ -1739,7 +2033,7 @@ impl ReplyFrame {
                 shell = shell.bg(fill);
             }
             if responding || answer.is_some_and(|a| a < 140.) {
-                shell = shell.child(dots(t, typing, answer));
+                shell = shell.child(dots(t, style.thinking_color(), typing, answer));
             }
             if responding {
                 content = content.child(
@@ -1766,19 +2060,32 @@ impl ReplyFrame {
                 let fade = answer.map_or(1., |age| {
                     motion::cubic_bezier((age - 145.) / 190., EASE_OUT)
                 });
+                #[cfg(all(test, target_os = "linux"))]
+                reply_tests::FRAME.with_borrow_mut(|f| f.answer = fade);
                 content = content.child(
                     div()
                         .relative()
                         .top(px(4. * (1. - fade)))
                         .opacity(fade)
-                        .child(StyledText::new(shown).with_highlights(highlights)),
+                        .child(match renderer {
+                            Some(render) => render(shown, highlights),
+                            None => StyledText::new(shown)
+                                .with_highlights(highlights)
+                                .into_any_element(),
+                        }),
                 );
             }
+        }
+        if let Some(limit) = style.max_width {
+            content = div()
+                .flex()
+                .max_w(style.fraction())
+                .child(content.max_w(limit));
         }
         if !fresh {
             return div().flex().child(
                 shell
-                    .max_w(relative(0.86))
+                    .max_w(style.fraction())
                     .child(content.max_w(relative(1.))),
             );
         }
@@ -1832,18 +2139,94 @@ impl ReplyFrame {
     }
 }
 
+/// An animated answer for custom chat rows. Keep its ID and ancestor IDs
+/// stable from the pending state through the last saved version.
+#[derive(IntoElement)]
+pub struct AgentReply {
+    id: ElementId,
+    text: Option<SharedString>,
+    theme: Theme,
+    style: BubbleStyle,
+    fresh: bool,
+    streaming: bool,
+    renderer: Option<RenderAnswer>,
+}
+
+impl AgentReply {
+    /// Pass None while waiting for the first token. History is shown immediately.
+    pub fn new(id: impl Into<ElementId>, text: Option<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            text,
+            theme: Theme::default(),
+            style: BubbleStyle::default(),
+            fresh: false,
+            streaming: false,
+            renderer: None,
+        }
+    }
+    /// Sampled on mount. Enable thinking, typing and growth for a new reply,
+    /// including one whose first poll already contains text.
+    pub fn fresh(mut self, fresh: bool) -> Self {
+        self.fresh = fresh;
+        self
+    }
+    /// Switch off when the final text arrives to finish pacing the suffix.
+    pub fn streaming(mut self, streaming: bool) -> Self {
+        self.streaming = streaming;
+        self
+    }
+    pub fn theme(mut self, theme: Theme) -> Self {
+        self.theme = theme;
+        self
+    }
+    pub fn style(mut self, style: BubbleStyle) -> Self {
+        self.style = style;
+        self
+    }
+    /// Customize the paced answer, preserving byte ranges as for [StreamText::render_with_fades].
+    pub fn render_with_fades<E: IntoElement>(
+        mut self,
+        render: impl FnOnce(SharedString, Vec<(Range<usize>, HighlightStyle)>) -> E + 'static,
+    ) -> Self {
+        self.renderer = Some(Box::new(move |s, r| render(s, r).into_any_element()));
+        self
+    }
+    fn render_at(self, now: Instant, window: &mut Window, cx: &mut App) -> AnyElement {
+        window.with_id(self.id.clone(), |w| {
+            let state = w.use_keyed_state("entry", cx, |_, _| TurnMotion {
+                start: self.fresh.then_some(now),
+                ..Default::default()
+            });
+            state.update(cx, |s, cx| s.reply(self, now, w, cx))
+        })
+    }
+}
+
+impl RenderOnce for AgentReply {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.render_at(Instant::now(), window, cx)
+    }
+}
+
 impl TurnMotion {
     fn reply(
         &mut self,
-        t: Theme,
-        text: Option<SharedString>,
-        streaming: bool,
-        ms: f32,
-        cx: &App,
+        reply: AgentReply,
+        now: Instant,
         window: &mut Window,
+        cx: &mut App,
     ) -> AnyElement {
         let reduced = cx.reduce_motion();
+        if reduced {
+            self.start = None;
+        }
         let fresh = self.start.is_some();
+        let text = reply.text;
+        let start = self
+            .start
+            .unwrap_or_else(|| *self.pending_since.get_or_insert(now));
+        let ms = now.saturating_duration_since(start).as_secs_f32() * 1000.;
         let delay = text
             .as_ref()
             .filter(|_| fresh)
@@ -1852,19 +2235,12 @@ impl TurnMotion {
         if waiting && !reduced {
             window.request_animation_frame();
         }
-        let ms = if fresh {
-            ms
-        } else {
-            self.pending_since
-                .get_or_insert_with(Instant::now)
-                .elapsed()
-                .as_secs_f32()
-                * 1000.
-        };
         let frame = ReplyFrame {
+            renderer: reply.renderer,
+            style: reply.style,
             thinking_label: crate::LabelKey::Thinking.text(cx),
             responding_label: crate::LabelKey::Responding.text(cx),
-            t,
+            t: reply.theme,
             ms,
             fresh,
             animate: !reduced,
@@ -1882,7 +2258,7 @@ impl TurnMotion {
                 text.unwrap_or_default()
             },
         )
-        .streaming(streaming)
+        .streaming(reply.streaming)
         .instant(!fresh)
         .options(StreamOptions {
             max_lag: 430,
@@ -1890,8 +2266,10 @@ impl TurnMotion {
             fade: 320,
             ..Default::default()
         })
-        .render_with_fades(move |s, ranges| frame.render(s, ranges))
-        .into_any_element()
+        // Descendant elements are laid out after with_id has returned.
+        // Scope custom renderer state to the same reply during layout too.
+        .render_with_fades(move |s, ranges| frame.render(s, ranges).id(reply.id))
+        .render_at(now, window, cx)
     }
 
     // Sample the first chunk only. Streaming updates must not push back the deadline.
@@ -1918,15 +2296,25 @@ impl RenderOnce for ChatTurn {
                 s.start = None;
             }
             let fresh = s.start.is_some();
-            let ms = s
-                .start
-                .map_or(0., |start| start.elapsed().as_secs_f32() * 1000.);
-            let progress = if fresh { lift(ms) } else { 1. };
+            let ms = s.start.map_or(0., |start| {
+                self.now.saturating_duration_since(start).as_secs_f32() * 1000.
+            });
+            let progress = if fresh && !self.tail_motion {
+                lift(ms)
+            } else {
+                1.
+            };
             let body = match self.body {
                 ChatBody::Custom(content) => content,
-                ChatBody::Reply(text, streaming) => {
-                    s.reply(self.theme, text, streaming, ms, cx, window)
-                }
+                ChatBody::Reply(text, streaming) => s.reply(
+                    AgentReply::new("answer", text)
+                        .streaming(streaming)
+                        .theme(self.theme)
+                        .style(self.style),
+                    self.now,
+                    window,
+                    cx,
+                ),
                 ChatBody::Prompt(..) => unreachable!(),
             };
             (progress, s.height, body)
@@ -1976,11 +2364,12 @@ impl Follow {
     }
 }
 
-// Expose just the anchor's layout to the viewport before the scroll div
-// prepaints its children. Forward the row unchanged, including its layout ID.
+// Forward layout unchanged. Offsets affect the entire row, including hitboxes,
+// without participating in the log's overflow calculations.
 struct AnchorRow {
     row: AnyElement,
-    layout: Rc<std::cell::Cell<Option<gpui::LayoutId>>>,
+    layout: Option<Rc<std::cell::Cell<Option<gpui::LayoutId>>>>,
+    slide: Option<(Rc<Slide>, f32)>,
 }
 
 impl gpui::Element for AnchorRow {
@@ -2002,7 +2391,9 @@ impl gpui::Element for AnchorRow {
         cx: &mut App,
     ) -> (gpui::LayoutId, ()) {
         let id = self.row.request_layout(window, cx);
-        self.layout.set(Some(id));
+        if let Some(layout) = &self.layout {
+            layout.set(Some(id));
+        }
         (id, ())
     }
 
@@ -2010,12 +2401,15 @@ impl gpui::Element for AnchorRow {
         &mut self,
         _: Option<&gpui::GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
-        _: ChatBounds,
+        bounds: ChatBounds,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.row.prepaint(window, cx);
+        let dy = self.slide.as_ref().map_or(px(0.), |(slide, rest)| {
+            slide.offset(bounds, window.content_mask().bounds, *rest)
+        });
+        window.with_element_offset(point(px(0.), dy), |window| self.row.prepaint(window, cx));
     }
 
     fn paint(
@@ -2036,12 +2430,6 @@ fn anchor_offset(top: f32, height: f32, fraction: f32, max: f32) -> f32 {
     -(top + height * fraction).clamp(0., max)
 }
 
-type SendMessage = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
-struct Composer {
-    draft: Entity<TextareaState>,
-    send: SendMessage,
-}
-
 /// A bounded, bottom-following chat log. IDs must be unique across prompts and
 /// turns. A turn can be any element, including an AgentRun or approval buttons.
 /// Observe the composer TextareaState in the owner to refresh its disabled state.
@@ -2049,11 +2437,18 @@ struct Composer {
 pub struct AgentChat {
     id: ElementId,
     theme: Theme,
+    tail_motion: bool,
+    flight_target: Option<ElementId>,
     rows: Vec<(ElementId, bool)>,
     children: Vec<ChatBody>,
     history_len: usize,
     handle: Option<ChatScrollHandle>,
-    composer: Option<Composer>,
+    composer: Option<ChatComposer>,
+    style: ChatStyle,
+    composer_style: ComposerStyle,
+    leading: Option<AnyElement>,
+    before: Vec<AnyElement>,
+    observer: Option<BoundsObserver>,
     stop: Option<Button>,
     sending: bool,
     height: f32,
@@ -2064,15 +2459,44 @@ impl AgentChat {
         Self {
             id: id.into(),
             theme,
+            tail_motion: false,
+            flight_target: None,
             rows: vec![],
             children: vec![],
             history_len: 0,
             handle: None,
             composer: None,
+            style: Default::default(),
+            composer_style: Default::default(),
+            leading: None,
+            before: vec![],
+            observer: None,
             stop: None,
             sending: false,
             height: 480.,
         }
+    }
+    pub fn style(mut self, style: ChatStyle) -> Self {
+        self.style = style;
+        self
+    }
+    pub fn composer_style(mut self, style: ComposerStyle) -> Self {
+        self.composer_style = style;
+        self
+    }
+    /// Place a control inside the form, before the editor.
+    pub fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading = Some(element.into_any_element());
+        self
+    }
+    /// Append a fixed row below the log, outside the scrollable history.
+    pub fn before_composer(mut self, element: impl IntoElement) -> Self {
+        self.before.push(element.into_any_element());
+        self
+    }
+    pub fn observe_bounds(mut self, observer: &BoundsObserver) -> Self {
+        self.observer = Some(observer.clone());
+        self
     }
     pub fn height(mut self, px: f32) -> Self {
         self.height = px;
@@ -2087,6 +2511,33 @@ impl AgentChat {
     pub fn scroll_handle(mut self, handle: &ChatScrollHandle) -> Self {
         self.handle = Some(handle.clone());
         self
+    }
+    /// Slide previous rows up once and fade each new row in at its full
+    /// height. Group an avatar, heading and bubble in one [Self::turn] to
+    /// move them together. The rise uses up to 24px of available bottom
+    /// inset so the new row stays inside the log mask. With no room below
+    /// it the row only fades. Defaults to the original height reveal.
+    pub fn tail_motion(mut self, enabled: bool) -> Self {
+        self.tail_motion = enabled;
+        self
+    }
+    /// On the render after submission, identify the [Self::user] row for
+    /// the flight, even if the text changed or another turn follows it.
+    /// Without a target the latest matching new prompt receives the flight.
+    pub fn flight_target(mut self, id: impl Into<ElementId>) -> Self {
+        self.flight_target = Some(id.into());
+        self
+    }
+    fn landing_index(&self, fresh: usize, text: &str) -> Option<usize> {
+        if let Some(target) = &self.flight_target {
+            return self
+                .rows
+                .iter()
+                .position(|(id, _)| id == target)
+                .filter(|&i| matches!(self.children[i], ChatBody::Prompt(..)));
+        }
+        (fresh..self.rows.len()).rev().find(|&i|
+            matches!(&self.children[i], ChatBody::Prompt(message, _) if message.trim() == text.trim()))
     }
     fn row(mut self, id: ElementId, body: ChatBody, reply: bool) -> Self {
         self.rows.push((id, reply));
@@ -2134,22 +2585,12 @@ impl AgentChat {
         draft: &Entity<TextareaState>,
         send: impl Fn(SharedString, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.composer = Some(Composer {
-            draft: draft.clone(),
-            send: Rc::new(send),
-        });
+        self.composer = Some(ChatComposer::new("composer", draft, send).theme(self.theme));
         self
     }
     /// Stopping and enqueueing remain independent.
     pub fn on_stop(mut self, stop: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.stop = Some(
-            Button::new("stop")
-                .label("□")
-                .size(ButtonSize::IconSm)
-                .theme(self.theme)
-                .variant(ButtonVariant::Outline)
-                .on_click(move |_, w, cx| stop(w, cx)),
-        );
+        self.stop = Some(ChatComposer::stop_button(stop));
         self
     }
     /// Lock both click and Enter submission independently of builder order.
@@ -2160,10 +2601,15 @@ impl AgentChat {
 }
 
 impl RenderOnce for AgentChat {
-    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.render_at(Instant::now(), window, cx)
+    }
+}
+
+impl AgentChat {
+    fn render_at(mut self, now: Instant, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| Follow::default());
         let reduced = cx.reduce_motion();
-        let now = Instant::now();
         let (scroll, anchor, count, fresh, flight, returning) = state.update(cx, |s, _| {
             let scroll = s.scroll.clone();
             let distance = f32::from(scroll.max_offset().y + scroll.offset().y);
@@ -2173,73 +2619,117 @@ impl RenderOnce for AgentChat {
                 let h = f32::from(scroll.bounds_for_item(ix)?.size.height);
                 Some((i, -f32::from(dy) / h.max(1.), h))
             });
-            let fresh = fresh_start(s.initialized, &s.rows, &self.rows,self.history_len);
+            let fresh = fresh_start(s.initialized, &s.rows, &self.rows, self.history_len);
             s.initialized = true;
-            let restored=self.handle.as_ref().and_then(|handle|handle.resolve(&self.rows));
-            let anchor=restored.or(anchor);
+            let restored = self
+                .handle
+                .as_ref()
+                .and_then(|handle| handle.resolve(&self.rows));
+            let anchor = restored.or(anchor);
             let jump = std::mem::take(&mut s.jump);
-            if restored.is_some(){
-                s.returning=None;
-                s.pending=None;
-                s.flight=None;
+            if restored.is_some() {
+                s.returning = None;
+                s.pending = None;
+                s.flight = None;
             }
             if reduced {
                 s.flight = None;
                 s.pending = None;
             }
             if let Some((text, from)) = &s.pending
-                && let Some(i) = (fresh..self.rows.len()).rev().find(|&i|
-                    matches!(&self.children[i], ChatBody::Prompt(message, _) if message.trim() == text.trim()))
+                && let Some(i) = self.landing_index(fresh, text)
             {
                 s.flight = Some(Flight {
                     id: self.rows[i].0.clone(),
+                    defer_replies: !self.tail_motion && self.flight_target.is_none(),
                     start: now,
+                    elapsed_ms: 0.,
                     from: *from,
                     destination: Default::default(),
                 });
                 s.pending = None;
             }
+            // All copies of a flight, including the placeholder and the reserved
+            // row, must sample the same instant even on a slow frame.
+            if let Some(flight) = &mut s.flight {
+                flight.elapsed_ms = now.duration_since(flight.start).as_secs_f32() * 1000.;
+            }
             s.flight = s.flight.take().filter(|flight| {
-                flight.age() < if flight.oversized(scroll.bounds()) {150.} else {LANDING}
+                flight.elapsed_ms
+                    < if flight.oversized(scroll.bounds()) {
+                        150.
+                    } else {
+                        LANDING
+                    }
                     && self.rows.iter().any(|(id, _)| *id == flight.id)
             });
             // Defer mounting the new turn, including its clocks, until landing.
             // A queued prompt never delays the reply already in progress.
             if let Some(flight) = &s.flight
+                && flight.defer_replies
                 && let Some(i) = self.rows.iter().position(|(id, _)| *id == flight.id)
-                && matches!(&self.children[i], ChatBody::Prompt(_, false)) {
-                self.rows.truncate(i+1);
-                self.children.truncate(i+1);
+                && matches!(&self.children[i], ChatBody::Prompt(_, false))
+            {
+                self.rows.truncate(i + 1);
+                self.children.truncate(i + 1);
             }
             if jump && !following(distance) && !reduced {
-                s.returning = Some((now, distance.min(f32::from(scroll.bounds().size.height)).min(1500.)));
+                s.returning = Some((
+                    now,
+                    distance
+                        .min(f32::from(scroll.bounds().size.height))
+                        .min(1500.),
+                ));
             }
             // Keep the jump intent for the last frame, but settle against
             // the post-layout maximum rather than the previous frame's height.
             let jump = jump || anchor.is_none() || s.returning.is_some();
-            let returning=s.return_distance(now,reduced);
-            if s.returning.is_some(){window.request_animation_frame();}
+            let returning = s.return_distance(now, reduced);
+            if s.returning.is_some() {
+                window.request_animation_frame();
+            }
 
             let follow = restored.is_none() && (jump || following(distance));
-            if follow {
-                // Let small trackpad deltas accumulate across frames. Snapping
-                // back on every wheel event would trap readers at the bottom.
-                if let Some(remaining) = returning {
-                    scroll.set_offset(point(px(0.), px(remaining) - scroll.max_offset().y));
-                } else if jump || distance <= 0. {
-                    scroll.scroll_to_bottom();
-                }
+            // Let small trackpad deltas accumulate across frames. Snapping
+            // back on every wheel event would trap readers at the bottom.
+            if follow && returning.is_none() && (jump || distance <= 0.) {
+                scroll.scroll_to_bottom();
             }
-            let count=s.update_unread(&self.rows,fresh,follow);
+            let count = s.update_unread(&self.rows, fresh, follow);
+            s.update_tail(
+                &self.rows,
+                self.history_len,
+                now,
+                self.tail_motion && follow && returning.is_none(),
+                reduced,
+            );
             s.rows.clone_from(&self.rows);
-            (scroll, anchor.filter(|_| !follow), count, fresh, s.flight.clone(), returning)
+            (
+                scroll,
+                anchor.filter(|_| !follow),
+                count,
+                fresh,
+                s.flight.clone(),
+                returning,
+            )
         });
         let t = self.theme;
         let mut overlay = None;
         let mut previous = None;
-        let anchor = anchor.map(|(i, fraction, height)| {
-            (i, fraction, height, Rc::new(std::cell::Cell::new(None)))
+        let tail = state.read(cx).tail.as_ref();
+        if tail.is_some() {
+            window.request_animation_frame();
+        }
+        // While a small trackpad delta is accumulating, inspect the bottom
+        // edge before GPUI clamps the offset. Earlier rows can move it too.
+        let target = anchor.map(|(i, _, _)| i).or_else(|| {
+            if returning.is_some() || scroll.offset().y > -scroll.max_offset().y {
+                self.rows.len().checked_sub(1)
+            } else {
+                None
+            }
         });
+        let layout = target.map(|_| Rc::new(std::cell::Cell::new(None)));
         let rows =
             self.rows
                 .into_iter()
@@ -2247,14 +2737,19 @@ impl RenderOnce for AgentChat {
                 .enumerate()
                 .map(|(i, ((id, _), body))| {
                     let turn = !matches!(&body, ChatBody::Prompt(..));
+                    let slide = tail.and_then(|t| t.rows.get(&id).map(|s| (s.clone(), t.rest)));
                     let mut row = div()
                         .id(id.clone())
+                        .when_some(slide.as_ref(), |row, (slide, rest)| {
+                            row.opacity(1. - slide.fade * rest)
+                        })
                         .flex_none()
                         .w_full()
-                        .max_w(px(736.))
+                        .max_w(self.style.max_width)
                         .when(i == 0, |el| el.mt(gpui::auto()));
                     let gap = match (previous.replace(turn), turn) {
                         (None, _) => 0.,
+                        _ if self.style.row_gap.is_some() => self.style.row_gap.unwrap().into(),
                         (Some(true), false) => 24.,
                         (Some(false), false) => 8.,
                         (Some(true), true) => 6.,
@@ -2262,13 +2757,28 @@ impl RenderOnce for AgentChat {
                     };
                     let row = if let ChatBody::Prompt(text, _) = body {
                         let mut message = div().flex().justify_end().pt(px(gap));
+                        let mut observer = self.observer.as_ref();
                         if let Some(flight) = flight.as_ref().filter(|f| f.id == id) {
                             window.request_animation_frame();
                             let dest = flight.destination.clone();
                             if flight.oversized(scroll.bounds()) {
-                                message = message.opacity((flight.age() / 150.).min(1.));
+                                message = message.opacity((flight.elapsed_ms / 150.).min(1.));
                             } else {
-                                overlay = Some(flight.overlay(scroll.bounds(), text.clone(), t));
+                                let layer = flight.overlay(
+                                    scroll.bounds(),
+                                    text.clone(),
+                                    t,
+                                    self.style,
+                                    self.composer_style,
+                                    self.tail_motion,
+                                );
+                                // Only the flying layer is visible. Keep the landing
+                                // target in layout without reporting it a second time.
+                                overlay = Some(if let Some(observer) = observer.take() {
+                                    measured(layer, Some(observer), Part::Prompt(id.clone()))
+                                } else {
+                                    layer.into_any_element()
+                                });
                                 // Let the growing prompt row lift the previous transcript.
                                 // Its invisible full-size child remains bottom anchored.
                                 let reserved = dest.get().map_or(0., |to| {
@@ -2279,31 +2789,47 @@ impl RenderOnce for AgentChat {
                                     .max(0.);
                                     mix(collapse.min(height), height, flight.progress(to).1)
                                 });
-                                row = row.flex().flex_col().justify_end().h(px(reserved));
+                                if !self.tail_motion {
+                                    row = row.flex().flex_col().justify_end().h(px(reserved));
+                                }
                                 message = message.flex_none().opacity(0.);
                             }
                             message = message.on_children_prepainted(move |bounds, _, _| {
                                 dest.set(Some(bounds[0]))
                             });
                         }
-                        row.child(message.child(prompt(text, t)))
+                        let bubble = prompt(text, t, self.style);
+                        let bubble = measured(bubble, observer, Part::Prompt(id));
+                        row.child(
+                            message
+                                .when_some(self.style.user.max_width, |el, limit| {
+                                    el.max_w(
+                                        limit / self.style.user.width_fraction.clamp(0.001, 1.),
+                                    )
+                                    .ml_auto()
+                                })
+                                .child(bubble),
+                        )
                     } else {
                         row.child(ChatTurn {
-                            start: (i >= fresh && !reduced).then_some(now),
+                            now,
+                            style: self.style.agent,
+                            // A new row can be inserted before a live turn.
+                            // Start its reply clock even outside the legacy suffix.
+                            start: (!reduced
+                                && (i >= fresh
+                                    || slide.as_ref().is_some_and(|(s, _)| s.old_top.is_none())))
+                            .then_some(now),
+                            tail_motion: self.tail_motion,
                             body,
                             gap,
                             theme: t,
                         })
                     }
                     .into_any_element();
-                    if let Some((target, _, _, layout)) = &anchor
-                        && i == *target
-                    {
-                        AnchorRow {
-                            row,
-                            layout: layout.clone(),
-                        }
-                        .into_any_element()
+                    let layout = layout.clone().filter(|_| target == Some(i));
+                    if layout.is_some() || slide.is_some() {
+                        AnchorRow { row, layout, slide }.into_any_element()
                     } else {
                         row
                     }
@@ -2330,6 +2856,7 @@ impl RenderOnce for AgentChat {
             .px(px(14.))
             .pt_4()
             .pb_3()
+            .when_some(self.style.insets, crate::padded)
             .overflow_y_scroll()
             .track_scroll(&scroll)
             .on_scroll(move |_, _, cx| interrupt.update(cx, Follow::interrupt))
@@ -2341,8 +2868,12 @@ impl RenderOnce for AgentChat {
         let previous = scroll.bounds().size;
         let mut viewport = div().relative().flex_1().min_h_0();
         let anchored = anchor.is_some();
-        if let Some((_, fraction, old_height, layout)) = anchor {
+        if let Some(layout) = layout {
             let scroll = scroll.clone();
+            let bottom = self
+                .style
+                .insets
+                .map_or(window.rem_size() * 0.75, |p| p.bottom);
             // GPUI clamps against this frame's content size when the log
             // prepaints. Set the desired offset before it snapshots that value.
             viewport = viewport.child(
@@ -2350,6 +2881,22 @@ impl RenderOnce for AgentChat {
                     move |bounds, window, _| {
                         let Some(id) = layout.get() else { return };
                         let row = window.layout_bounds(id);
+                        if let Some(remaining) = returning {
+                            // Follow the current end during the 180 ms jump. The
+                            // scroll handle's maximum is still from the last poll.
+                            let end = row.bottom() + window.pixel_snap(bottom) - bounds.bottom();
+                            scroll.set_offset(point(px(0.), px(remaining) - end));
+                            return;
+                        }
+                        let Some((_, fraction, old_height)) = anchor else {
+                            let previous_bottom = target
+                                .and_then(|i| scroll.bounds_for_item(i))
+                                .map(|r| r.bottom() - scroll.bounds().top());
+                            if previous_bottom != Some(row.bottom() - bounds.top()) {
+                                scroll.scroll_to_bottom();
+                            }
+                            return;
+                        };
                         // Preserve the pixel inset during streaming, scale on rewrap.
                         let height = if old_height > 0. && previous.width == bounds.size.width {
                             old_height
@@ -2372,23 +2919,23 @@ impl RenderOnce for AgentChat {
                 .size_full(),
             );
         }
-        viewport =
-            viewport
-                .child(log)
-                .child(div().absolute().top_0().left_0().w_full().h(px(16.)).bg(
-                    gpui::linear_gradient(
-                        180.,
-                        gpui::linear_color_stop(t.card, 0.),
-                        gpui::linear_color_stop(t.card.opacity(0.), 1.),
-                    ),
-                ));
+        viewport = viewport.child(log).when(self.style.top_fade, |el| {
+            el.child(div().absolute().top_0().left_0().w_full().h(px(16.)).bg(
+                gpui::linear_gradient(
+                    180.,
+                    gpui::linear_color_stop(t.card, 0.),
+                    gpui::linear_color_stop(t.card.opacity(0.), 1.),
+                ),
+            ))
+        });
         let viewport_bounds = scroll.bounds();
-        if anchored {
+        if let Some(offset) = self.style.jump.filter(|_| anchored) {
             let jump = state.clone();
             viewport = viewport.child(
                 div()
                     .absolute()
-                    .bottom_2()
+                    .bottom(offset.y)
+                    .left(offset.x)
                     .w_full()
                     .flex()
                     .justify_center()
@@ -2410,7 +2957,7 @@ impl RenderOnce for AgentChat {
                             }),
                     ),
             );
-        } else {
+        } else if !anchored {
             let max = scroll.max_offset().y;
             viewport = viewport.on_children_prepainted(move |_, window, _| {
                 if returning.is_none()
@@ -2440,20 +2987,13 @@ impl RenderOnce for AgentChat {
             });
         }
 
-        if let Some(Composer { draft, send }) = self.composer {
-            let sending = self.sending;
-            let stop = self
-                .stop
-                .map(|button| button.aria_label(crate::LabelKey::Stop.text(cx)));
-            let disabled = sending || draft.read(cx).value(cx).trim().is_empty();
-            let editor_draft = draft.clone();
+        panel = panel.children(self.before);
+        if let Some(mut composer) = self.composer {
+            composer.stop = self.stop;
+            composer.leading = self.leading;
+            composer.observer = self.observer;
             let measure = state.clone();
-            let submit = Rc::new(move |window: &mut Window, cx: &mut App| {
-                let text = draft.read(cx).value(cx);
-                if sending || text.trim().is_empty() || draft.read(cx).is_composing(cx) {
-                    return;
-                }
-                draft.update(cx, |s, cx| s.set_value("", window, cx));
+            let submit = move |text: &SharedString, cx: &mut App| {
                 state.update(cx, |s, cx| {
                     let distance = f32::from(s.scroll.max_offset().y + s.scroll.offset().y);
                     s.pending = s
@@ -2464,8 +3004,7 @@ impl RenderOnce for AgentChat {
                     s.jump = true;
                     cx.notify();
                 });
-                send(text, window, cx);
-            });
+            };
             let measure_bounds = move |form: ChatBounds, field: ChatBounds, cx: &mut App| {
                 measure.update(cx, |s, _| s.composer = Some(DraftBounds { form, field }));
             };
@@ -2474,15 +3013,10 @@ impl RenderOnce for AgentChat {
                 .filter(|f| !f.oversized(viewport_bounds))
                 .map_or(1., Flight::placeholder);
             panel = panel.child(
-                super::composer::ComposerView {
-                    draft: editor_draft,
-                    theme: t,
-                    stop,
-                    disabled,
-                    placeholder_opacity: opacity,
-                    submit,
-                }
-                .render(measure_bounds, window, cx),
+                composer
+                    .style(self.composer_style)
+                    .sending(self.sending)
+                    .form(opacity, measure_bounds, submit, window, cx),
             );
         }
         panel.children(overlay)
@@ -2492,9 +3026,230 @@ impl RenderOnce for AgentChat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_tint_is_optional() {
+        let bubble = BubbleStyle::default();
+        assert_eq!(bubble.thinking_color(), gpui::Hsla::from(rgb(0xd97853)));
+        let muted = Theme::light().muted_foreground;
+        assert_eq!(
+            BubbleStyle {
+                thinking: Some(muted),
+                ..bubble
+            }
+            .thinking_color(),
+            muted
+        );
+    }
+
+    #[test]
+    fn tail_motion_and_explicit_landing_are_opt_in() {
+        let chat = AgentChat::new("chat", Theme::light())
+            .user(1, "sent", false)
+            .turn(2, div());
+        assert!(!chat.tail_motion);
+        assert!(chat.flight_target.is_none());
+        assert_eq!(chat.landing_index(2, "sent"), None);
+        let chat = chat.tail_motion(true).flight_target(1);
+        assert!(chat.tail_motion);
+        assert_eq!(chat.landing_index(2, "transformed"), Some(0));
+        assert_eq!(chat.flight_target(2).landing_index(0, "sent"), None);
+    }
+
+    #[test]
+    fn tail_fades_once_and_snaps_when_motion_is_reduced() {
+        let start = Instant::now();
+        let sample =
+            |ms, reduced| tail_rest(start, start + std::time::Duration::from_millis(ms), reduced);
+        assert_eq!(sample(0, false), 1.);
+        // Duration spring, zero bounce, sampled at the web's frame times.
+        for (ms, progress) in [
+            (16, 0.09869),
+            (40, 0.37991),
+            (80, 0.73989),
+            (160, 0.96792),
+            (240, 0.99674),
+        ] {
+            let rest = sample(ms, false);
+            assert!((1. - rest - progress).abs() < 0.00001);
+            assert_eq!(sample(ms, true), 0.);
+        }
+        assert_eq!(sample(280, false), 0.);
+    }
+
+    #[test]
+    fn tail_skips_prepends_and_history_and_never_replays_after_interrupt() {
+        let mut state = Follow {
+            rows: vec![(1.into(), true), (4.into(), true)],
+            ..Default::default()
+        };
+        let now = Instant::now();
+        let rows = [
+            (0.into(), false),
+            (1.into(), true),
+            (2.into(), true),
+            (3.into(), true),
+            (4.into(), true),
+        ];
+        state.update_tail(&rows, 3, now, true, false);
+        let slides = &state.tail.as_ref().unwrap().rows;
+        assert!(!slides.contains_key(&0.into()));
+        assert!(!slides.contains_key(&2.into()));
+        assert!(slides.contains_key(&3.into()));
+        state.rows = rows.to_vec();
+        state.update_tail(&rows, 0, now, true, true);
+        assert!(state.tail.is_none());
+        state.update_tail(&rows, 0, now, true, false);
+        assert!(state.tail.is_none());
+        state.update_tail(&[(4.into(), true), (5.into(), true)], 0, now, false, false);
+        assert!(state.tail.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a Linux display"]
+    fn earlier_growth_follows_the_first_frame_inside_the_default_follow_zone() {
+        use std::cell::Cell;
+        let height = Rc::new(Cell::new(320.));
+        let grow = height.clone();
+        let tail = Rc::new(Cell::new(None));
+        let seen = tail.clone();
+        crate::window_tests::run(
+            move |_, _| {
+                Box::new(move |_, _| {
+                    let tail = tail.clone();
+                    AgentChat::new("chat", Theme::light())
+                        .height(240.)
+                        .metadata("history", div().h(px(height.get())))
+                        .turn(
+                            "tail",
+                            gpui::canvas(
+                                move |bounds, window, _| {
+                                    tail.set(Some((bounds.bottom(), window.content_mask().bounds)));
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .w_full()
+                            .h(px(84.)),
+                        )
+                        .into_any_element()
+                })
+            },
+            move |window, cx| {
+                let (bottom, viewport) = seen.get().unwrap();
+                for delta in [1., 47., 48.] {
+                    window.dispatch_event(
+                        gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                            position: viewport.center(),
+                            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    assert_eq!(seen.get().unwrap().0, bottom + px(delta));
+                    grow.set(grow.get() + 32.);
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    // At 48px the reading position stays fixed. The growing
+                    // history pushes the tail down by precisely its growth.
+                    let expected = if delta < 48. {
+                        bottom
+                    } else {
+                        bottom + px(delta + 32.)
+                    };
+                    assert_eq!(seen.get().unwrap().0, expected);
+                }
+            },
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a Linux display"]
+    fn tail_paints_whole_rows_on_every_frame_and_follows_earlier_growth() {
+        use std::cell::Cell;
+        let time = Rc::new(Cell::new(None));
+        let clock = time.clone();
+        let bounds = Rc::new([Cell::new(None), Cell::new(None)]);
+        let seen = bounds.clone();
+        crate::window_tests::run(
+            move |_, _| {
+                let start = Instant::now();
+                Box::new(move |window, cx| {
+                    let ms = time.get();
+                    let mut chat = AgentChat::new("chat", Theme::light())
+                        .height(240.)
+                        .tail_motion(true)
+                        .metadata("history", div().h(px(320.)));
+                    for i in 0..=usize::from(ms.is_some()) {
+                        let bounds = bounds.clone();
+                        let height = if i == 0 && ms > Some(280) { 140. } else { 84. };
+                        chat = chat.turn(
+                            i,
+                            gpui::canvas(
+                                move |b, window, _| {
+                                    bounds[i].set(Some((b, window.content_mask().bounds)));
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .w_full()
+                            .h(px(height)),
+                        );
+                    }
+                    chat.render_at(
+                        start + std::time::Duration::from_millis(ms.unwrap_or_default()),
+                        window,
+                        cx,
+                    )
+                    .into_any_element()
+                })
+            },
+            move |window, cx| {
+                let mut old = seen[0].get().unwrap().0;
+                let mut new_top = gpui::Pixels::MAX;
+                for ms in [0, 16, 40, 80, 280, 300] {
+                    if ms == 300 {
+                        // A small wheel delta remains in the follow zone. It
+                        // must not hide a line when the penultimate row grows.
+                        let viewport = seen[1].get().unwrap().1;
+                        window.dispatch_event(
+                            gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                                position: viewport.center(),
+                                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(8.))),
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                        assert!(seen[1].get().unwrap().0.top() > new_top);
+                    }
+                    clock.set(Some(ms));
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    let current = seen[0].get().unwrap().0;
+                    let (arrived, clip) = seen[1].get().unwrap();
+                    assert_eq!(arrived.size.height, px(84.));
+                    assert!(arrived.top() >= clip.top() && arrived.bottom() <= clip.bottom());
+                    if ms == 0 {
+                        assert_eq!(current.top(), old.top());
+                    } else if ms < 280 {
+                        assert!(current.top() < old.top() && arrived.top() < new_top);
+                    } else {
+                        assert_eq!(clip.bottom() - arrived.bottom(), px(12.));
+                        assert_eq!(arrived.top() - current.bottom(), px(6.));
+                    }
+                    old = current;
+                    new_top = arrived.top();
+                }
+            },
+        );
+    }
     #[test]
     fn edits_history_and_reduced_motion_never_replay() {
-        let mut p = Pacer::new("old".into());
+        let mut p = Pacer::new("old".into(), Instant::now());
         assert_eq!(p.shown, 3);
         p.update(
             "old answer".into(),
@@ -2512,7 +3267,7 @@ mod tests {
     }
     #[test]
     fn burst_releases_paragraphs_and_settles() {
-        let mut p = Pacer::new("".into());
+        let mut p = Pacer::new("".into(), Instant::now());
         let text: SharedString = "A long first paragraph.\n\n두 번째 단락입니다.".into();
         for ms in [600., 640.] {
             p.update(text.clone(), ms, true, false, StreamOptions::default());
@@ -2526,7 +3281,7 @@ mod tests {
     fn paced_tail_advances_at_utf8_boundaries_and_finishes_faster() {
         let text = SharedString::from("글🙂 ".repeat(100));
         let advance = |live| {
-            let mut p = Pacer::new("".into());
+            let mut p = Pacer::new("".into(), Instant::now());
             for ms in [0., 40.] {
                 p.update(text.clone(), ms, live, false, StreamOptions::default());
             }
@@ -2598,6 +3353,8 @@ mod tests {
         let bounds = |w, h| ChatBounds::new(point(px(0.), px(0.)), gpui::size(px(w), px(h)));
         let flight = Flight {
             id: 1.into(),
+            defer_replies: true,
+            elapsed_ms: 0.,
             start: Instant::now(),
             destination: Default::default(),
             from: DraftBounds {
@@ -2670,3 +3427,9 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod flight_tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod reply_tests;

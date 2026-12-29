@@ -67,16 +67,18 @@ pub(crate) enum LayerKind {
     Custom,
     Menu,
     Dialog,
+    ControlledDialog,
     #[cfg(feature = "labs")]
     Flow(bool),
 }
 impl LayerKind {
     fn dismissible(self) -> bool {
-        #[cfg(feature = "labs")]
-        if let Self::Flow(dismissible) = self {
-            return dismissible;
+        match self {
+            Self::ControlledDialog => false,
+            #[cfg(feature = "labs")]
+            Self::Flow(dismissible) => dismissible,
+            Self::Custom | Self::Dialog | Self::Menu => true,
         }
-        true
     }
 }
 
@@ -170,7 +172,7 @@ impl RenderOnce for Layer {
                         if self.kind.dismissible() {
                             self.stack.close(window, cx);
                         } else {
-                            // A non-dismissible flow consumes Escape.
+                            // The layer owns its Escape policy.
                             (self.keys)(event, window, cx);
                         }
                     }
@@ -304,32 +306,35 @@ impl OverlayStack {
         render: impl Fn(&FocusHandle, &Transition, &mut Window, &mut App) -> AnyElement + 'static,
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Option<FocusHandle> {
         if window.window_handle().window_id() != self.window {
-            return;
+            return None;
         }
-        let _ = self.host.update(cx, |host, cx| {
-            let focus = cx.focus_handle();
-            window.focus(&focus, cx);
-            host.next_id += 1;
-            let from = host
-                .exit
-                .take()
-                .filter(|e| e.kind == kind && e.restore == restore)
-                .map_or(0., |e| e.from * e.remaining(Instant::now()));
-            host.layers.push(Layer {
-                id: host.next_id,
-                focus,
-                restore,
-                stack: self.clone(),
-                content: Rc::new(render),
-                transition: Transition::new(from),
-                alive: Rc::new(Cell::new(true)),
-                keys: Rc::new(keys),
-                kind,
-            });
-            cx.notify();
-        });
+        self.host
+            .update(cx, |host, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                host.next_id += 1;
+                let from = host
+                    .exit
+                    .take()
+                    .filter(|e| e.kind == kind && e.restore == restore)
+                    .map_or(0., |e| e.from * e.remaining(Instant::now()));
+                host.layers.push(Layer {
+                    id: host.next_id,
+                    focus: focus.clone(),
+                    restore,
+                    stack: self.clone(),
+                    content: Rc::new(render),
+                    transition: Transition::new(from),
+                    alive: Rc::new(Cell::new(true)),
+                    keys: Rc::new(keys),
+                    kind,
+                });
+                cx.notify();
+                focus
+            })
+            .ok()
     }
 
     /// Dismiss only the topmost layer and return to its trigger.

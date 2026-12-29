@@ -13,7 +13,7 @@ impl Render for View {
     }
 }
 
-fn run(
+pub(crate) fn run(
     setup: impl FnOnce(&mut Window, &mut App) -> Paint + 'static,
     check: impl FnOnce(&mut Window, &mut App) + 'static,
 ) {
@@ -67,11 +67,11 @@ fn run(
     });
 }
 
-fn draw(w: &mut Window, cx: &mut App) {
+pub(crate) fn draw(w: &mut Window, cx: &mut App) {
     w.refresh();
     w.draw(cx).clear(cx);
 }
-fn key(w: &mut Window, cx: &mut App, key: &'static str) {
+pub(crate) fn key(w: &mut Window, cx: &mut App, key: &'static str) {
     let keystroke = gpui::Keystroke::parse(key).unwrap();
     w.dispatch_keystroke(keystroke.clone(), cx);
     w.dispatch_event(
@@ -872,6 +872,40 @@ mod settings_probe {
 
     #[test]
     #[ignore = "requires a Linux display"]
+    fn textarea_external_update_waits_for_hangul_commit() {
+        use super::{after_events, draw, key, mount};
+        use gpui::EntityInputHandler;
+        mount(
+            |w, cx| {
+                let demo = cx.new(|cx| FieldDemo::new(w, cx));
+                (
+                    demo.read(cx).message.clone(),
+                    Box::new(move |_, _| demo.clone().into_any_element()),
+                )
+            },
+            |w, cx, draft| {
+                draft.focus_handle(cx).focus(w, cx);
+                draw(w, cx);
+                let draft = draft.clone();
+                let editor = draft.read(cx).editor.clone();
+                editor.update(cx, |e, cx| {
+                    e.replace_and_mark_text_in_range(None, "ㄱ", None, w, cx)
+                });
+                draft.update(cx, |s, cx| s.set_value("서버 🌿", w, cx));
+                assert_eq!(draft.read(cx).value(cx).as_ref(), "ㄱ");
+                editor.update(cx, |e, cx| e.replace_text_in_range(None, "글", w, cx));
+                after_events(w, cx, move |w, cx| {
+                    assert_eq!(draft.read(cx).value(cx).as_ref(), "서버 🌿");
+                    assert_eq!(draft.read(cx).cursor(cx), "서버 🌿".len());
+                    key(w, cx, "a");
+                    assert_eq!(draft.read(cx).value(cx).as_ref(), "서버 🌿a");
+                });
+            },
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a Linux display"]
     fn can_undo_after_failed_snapshot() {
         use gpui::Focusable;
         super::mount(
@@ -985,4 +1019,176 @@ fn retained_flow_rejects_foreign_window() {
         })
         .detach();
     });
+}
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn textarea_replacement_leaves_the_next_keystroke_at_the_end() {
+    mount(
+        |w, cx| {
+            let draft = cx.new(|cx| TextareaState::builder().build(w, cx));
+            (
+                draft.clone(),
+                Box::new(move |_, _| Textarea::new("draft", &draft).into_any_element()),
+            )
+        },
+        |w, cx, draft| {
+            draft.focus_handle(cx).focus(w, cx);
+            draft.update(cx, |s, cx| s.set_value("@Juniper ", w, cx));
+            assert_eq!(draft.read(cx).selected_range(cx), 9..9);
+            draw(w, cx);
+            for ch in ["r", "e", "a", "d", "y"] {
+                key(w, cx, ch);
+            }
+            assert_eq!(draft.read(cx).value(cx).as_ref(), "@Juniper ready");
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn textarea_insert_selection_and_hangul_preedit() {
+    mount(
+        |w, cx| {
+            let draft = cx.new(|cx| TextareaState::builder().submit_on_enter(true).build(w, cx));
+            (
+                draft.clone(),
+                Box::new(move |_, _| Textarea::new("draft", &draft).into_any_element()),
+            )
+        },
+        |w, cx, draft| {
+            draft.focus_handle(cx).focus(w, cx);
+            let editor = draft.read(cx).editor.clone();
+            draft.update(cx, |s, cx| {
+                s.set_value("한 @j\n🌿", w, cx);
+                s.set_selected_range(4..6, cx);
+                s.set_value("한 @j\n🌿", w, cx);
+                assert_eq!(s.selected_range(cx), 4..6);
+                assert!(s.insert("@Juniper ", w, cx));
+                assert_eq!(s.cursor(cx), 13);
+            });
+            draw(w, cx);
+            key(w, cx, "a");
+            assert_eq!(draft.read(cx).value(cx).as_ref(), "한 @Juniper a\n🌿");
+            draft.update(cx, |s, cx| {
+                assert!(s.set_selected_range(4..4, cx));
+                assert!(s.insert("b", w, cx));
+                assert_eq!(s.cursor(cx), 5);
+            });
+            editor.update(cx, |e, cx| {
+                e.replace_and_mark_text_in_range(None, "ㄱ", None, w, cx);
+                e.replace_and_mark_text_in_range(None, "글", None, w, cx);
+            });
+            draft.update(cx, |s, cx| {
+                assert!(s.is_composing(cx));
+                assert!(!s.set_selected_range(0..0, cx));
+                assert!(!s.insert("ignored", w, cx));
+            });
+            key(w, cx, "enter");
+            assert!(draft.read(cx).is_composing(cx));
+            editor.update(cx, |e, cx| e.replace_text_in_range(None, "글", w, cx));
+            key(w, cx, "c");
+            assert_eq!(draft.read(cx).value(cx).as_ref(), "한 b글c@Juniper a\n🌿");
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn field_minimum_heights_and_defaults() {
+    use gpui::px;
+    mount(
+        |w, cx| {
+            let name = cx.new(|cx| InputState::builder().default_value("Name").build(w, cx));
+            let compact = cx.new(|cx| InputState::builder().default_value("Name").build(w, cx));
+            let bio = cx.new(|cx| TextareaState::builder().build(w, cx));
+            let tall = cx.new(|cx| TextareaState::builder().build(w, cx));
+            let heights = Rc::new(Cell::new([px(0.); 4]));
+            let trailing = Rc::new([Cell::new(px(0.)), Cell::new(px(0.))]);
+            (
+                (heights.clone(), trailing.clone()),
+                Box::new(move |_, _| {
+                    let heights = heights.clone();
+                    let marker = |i: usize| {
+                        let trailing = trailing.clone();
+                        gpui::canvas(|_, _, _| (), move |b, _, _, _| trailing[i].set(b.left()))
+                            .size(px(4.))
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .on_children_prepainted(move |b, _, _| {
+                            heights.set(std::array::from_fn(|i| b[i].size.height));
+                        })
+                        .child(Input::new("input", &name).trailing(marker(0)))
+                        .child(
+                            Input::new("compact", &compact)
+                                .trailing(marker(1))
+                                .show_check(false)
+                                .min_height(px(38.)),
+                        )
+                        .child(Textarea::new("area", &bio))
+                        .child(Textarea::new("tall", &tall).min_height(px(108.)))
+                        .into_any_element()
+                }),
+            )
+        },
+        |_, _, (heights, trailing)| {
+            assert_eq!(heights.get(), [px(45.), px(38.), px(64.), px(108.)]);
+            // A default nonempty field reserves a 20px check plus its 8px gap.
+            assert_eq!(trailing[1].get() - trailing[0].get(), px(28.));
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a Linux display"]
+fn controlled_dialog_centers_the_focused_field() {
+    use gpui::px;
+    use gpui_component::ElementExt;
+    mount(
+        |w, cx| {
+            cx.set_reduce_motion(true);
+            let (host, stack) = OverlayHost::new(w, cx);
+            let handle = DialogHandle::default();
+            let field = cx.focus_handle().tab_stop(true);
+            let seen = Rc::new(Cell::new(px(0.)));
+            let data = (field.clone(), seen.clone());
+            Dialog::new("Settings")
+                .controlled(&handle)
+                .body(move |_, _| {
+                    let seen = seen.clone();
+                    div()
+                        .flex_none()
+                        .child(div().h(px(1400.)))
+                        .child(
+                            handle.reveal_on_focus(
+                                &field,
+                                div()
+                                    .id("field")
+                                    .track_focus(&field)
+                                    .h(px(40.))
+                                    .on_prepaint(move |b, _, _| seen.set(b.center().y)),
+                            ),
+                        )
+                        .child(div().h(px(1400.)))
+                })
+                .open(&stack, cx.focus_handle(), w, cx);
+            (
+                data,
+                Box::new(move |_, _| div().size_full().child(host.clone()).into_any_element()),
+            )
+        },
+        |w, cx, (field, seen)| {
+            field.focus(w, cx);
+            draw(w, cx);
+            draw(w, cx);
+            assert!(
+                (seen.get() - w.viewport_size().height / 2.).abs() <= px(1.),
+                "field at {:?} in {:?}",
+                seen.get(),
+                w.viewport_size()
+            );
+        },
+    );
 }

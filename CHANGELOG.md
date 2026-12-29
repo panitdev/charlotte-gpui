@@ -2,6 +2,14 @@
 
 버전은 [ZeroVer](https://0ver.org/)를 따른다. 자세한 규칙은 [README](https://github.com/panitdev/charlotte-gpui#버전-정책)에 있다.
 
+## Unreleased
+
+- **입력** — 여러 줄 편집기의 값을 교체하면 커서가 새 값의 끝으로 이동한다. `TextareaState`에 커서 조회, 범위 선택과 삽입을 추가했다. 조합 중에는 선택과 삽입을 거부한다. Input의 체크 표시를 숨기거나 두 입력 필드의 최소 높이를 지정할 수 있다.
+- **Labs** — `ChatStyle`, `BubbleStyle`, `ComposerStyle`로 대화와 입력창을 꾸밀 수 있다. 사용자 메시지 선택, 입력창 앞의 행과 내부 요소, 독립형 `ChatComposer`와 `AgentReply`를 지원한다. `tail_motion(true)`는 새 행 전체를 처음부터 배치해 위로 이동시키며 표시한다. 전송 대상 ID와 최신 위치 버튼을 지정할 수 있다. 끝을 따라가는 중에는 앞쪽 행이 커져도 끝을 유지한다.
+- **버튼과 메뉴** — `ButtonStyle`로 테두리, 여백, 높이와 비활성 표시를 바꿀 수 있다. DropdownMenu와 Select에 사용자 정의 트리거, 접근성 이름, 그룹 제목, 아이콘과 보조 문구를 추가했다. 메뉴에서 라디오와 체크 항목을 지원한다.
+- **대화상자** — `DialogHandle`로 비동기 작업 중 닫기를 막고 오류를 표시하거나 직접 닫을 수 있다. `DialogStyle`과 사용자 정의 제목·하단 영역, 포커스에 따른 스크롤을 지원한다.
+- **측정** — `BoundsObserver`로 대화, 메뉴, Select, 대화상자 내부 요소의 창 좌표와 크기를 받을 수 있다.
+
 ## 0.1.0 (2026-12-27)
 
 첫 공개 버전. GPUI 0.3.0을 사용한다.

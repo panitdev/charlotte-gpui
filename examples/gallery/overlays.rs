@@ -1,8 +1,8 @@
 //! Local sample data based on Charlotte's SortAndSelect story.
 use charlotte_gpui::{
     AlertDialog, Button, ButtonSize, ButtonVariant, CellAlign, CheckState, Checkbox, ControlSize,
-    Dialog, DropdownMenu, Input, InputState, Label, OverlayStack, Select, SortDirection, Switch,
-    Table, TableColumn, TableRow, Theme,
+    Dialog, DialogHandle, DialogStyle, DropdownMenu, Input, InputState, Label, MenuRow,
+    OverlayStack, Select, SortDirection, Switch, Table, TableColumn, TableRow, Theme,
 };
 use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, SharedString, Window, div, prelude::*, px,
@@ -44,6 +44,11 @@ struct RunForm {
 
 impl Render for RunForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let glyph = match self.status.as_ref() {
+            "Done" => "✓",
+            "Failed" => "!",
+            _ => "◷",
+        };
         div()
             .flex()
             .flex_col()
@@ -67,9 +72,23 @@ impl Render for RunForm {
                         Select::new("status", self.stack.clone())
                             .theme(self.theme)
                             .track_focus(&self.status_focus)
-                            .option("Running", "Running")
-                            .option("Done", "Done")
-                            .option("Failed", "Failed")
+                            .aria_label("Status")
+                            .trigger(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .p_2()
+                                    .rounded_md()
+                                    .bg(self.theme.muted)
+                                    .child(glyph)
+                                    .child(self.status.clone())
+                                    .child(div().ml_auto().child("▾")),
+                            )
+                            .option_row("Running", MenuRow::new("Running").leading(|| "◷"))
+                            .option_row("Done", MenuRow::new("Done").leading(|| "✓"))
+                            .option_row("Failed", MenuRow::new("Failed").leading(|| "!"))
                             .value(self.status.clone())
                             .on_change(cx.processor(|this, status, _, cx| {
                                 this.status = status;
@@ -161,31 +180,66 @@ impl Overlays {
         });
         let view = cx.weak_entity();
         let body = form.clone();
+        let dialog = DialogHandle::default();
+        let reveal = dialog.clone();
         Dialog::new("Add run")
+            .controlled(&dialog)
+            .style(DialogStyle {
+                width: Some(px(480.)),
+                sheet_below: px(720.),
+                heading_gap: Some(px(4.)),
+                footer_gap: Some(px(12.)),
+                ..Default::default()
+            })
+            .heading(|_, _| {
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Add run")
+            })
             .theme(self.theme)
             .description("Add a sample record to this session.")
             .initial_focus(&focus)
-            .body(move |_, _| body.clone())
-            .confirm("Add run", move |_, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    let draft = form.read(cx);
-                    let agent = draft.agent.read(cx).value(cx);
-                    this.rows.push(Run {
-                        id: this.next_id,
-                        agent: if agent.trim().is_empty() {
-                            "Untitled".into()
-                        } else {
-                            agent
-                        },
-                        status: draft.status.clone(),
-                        tokens: 0,
-                        selected: false,
-                        menu: cx.focus_handle().tab_stop(true),
-                    });
-                    this.next_id += 1;
-                    this.sort();
-                    cx.notify();
-                });
+            .body(move |_, _| reveal.reveal_on_focus(&focus, body.clone()))
+            .confirm("Add run", move |window, cx| {
+                let draft = form.read(cx);
+                let agent = draft.agent.read(cx).value(cx);
+                let status = draft.status.clone();
+                let view = view.clone();
+                dialog.set_busy(true, window);
+                dialog.set_error(None, window);
+                let dialog = dialog.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(600))
+                            .await;
+                        let _ = cx.update(|window, cx| {
+                            dialog.set_busy(false, window);
+                            if agent.trim().is_empty() {
+                                dialog.set_error(
+                                    Some("Enter an agent name and try again.".into()),
+                                    window,
+                                );
+                                return;
+                            }
+                            dialog.close(window, cx);
+                            let _ = view.update(cx, |this, cx| {
+                                this.rows.push(Run {
+                                    id: this.next_id,
+                                    agent,
+                                    status,
+                                    tokens: 0,
+                                    selected: false,
+                                    menu: cx.focus_handle().tab_stop(true),
+                                });
+                                this.next_id += 1;
+                                this.sort();
+                                cx.notify();
+                            });
+                        });
+                    })
+                    .detach();
             })
             .open(&self.stack, self.add.clone(), window, cx);
     }
@@ -197,12 +251,44 @@ impl Overlays {
         let view = cx.weak_entity();
         let restore = run.menu.clone();
         let agent = run.agent.clone();
-        let menu = DropdownMenu::new(("actions", id), stack.clone())
+        let mut menu = DropdownMenu::new(("actions", id), stack.clone())
             .track_focus(&restore)
             .theme(t)
             .label("Actions")
+            .aria_label(format!("Actions for {} run", run.agent))
             .size(ButtonSize::Xs)
             .variant(ButtonVariant::Ghost)
+            .group_label("Set status");
+        for status in ["Running", "Done", "Failed"] {
+            let owner = view.clone();
+            menu = menu.radio_item(
+                MenuRow::new(status),
+                run.status.as_ref() == status,
+                move |_, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        if let Some(run) = this.rows.iter_mut().find(|r| r.id == id) {
+                            run.status = status.into();
+                            cx.notify();
+                        }
+                    });
+                },
+            );
+        }
+        let owner = view.clone();
+        let menu = menu
+            .group_label("Actions")
+            .checkbox_item(
+                MenuRow::new("Selected").secondary("Table"),
+                run.selected,
+                move |_, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        if let Some(run) = this.rows.iter_mut().find(|r| r.id == id) {
+                            run.selected = !run.selected;
+                            cx.notify();
+                        }
+                    });
+                },
+            )
             .item("Delete run", move |window, cx| {
                 let view = view.clone();
                 AlertDialog::new(format!("Delete the {agent} run?"))

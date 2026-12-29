@@ -12,6 +12,7 @@ use gpui::{
 
 use super::{Button, ButtonSize, ButtonVariant, ControlSize};
 use crate::{
+    BoundsObserver, Part, measured,
     overlay::{LayerKind, OverlayStack, Transition, at_trigger, place_popup},
     theme::{self, Theme},
 };
@@ -20,20 +21,86 @@ use gpui_component::ElementExt;
 type Command = Box<dyn Fn(&mut Window, &mut App)>;
 type Change = Box<dyn Fn(SharedString, &mut Window, &mut App)>;
 
-struct Entry {
+/// A menu command or choice's visible content. Its label is also the
+/// typeahead key, independent of decoration or secondary text.
+pub struct MenuRow {
     label: SharedString,
-    action: Action,
+    leading: Option<Box<dyn Fn() -> AnyElement>>,
+    secondary: Option<SharedString>,
     disabled: bool,
+}
+
+impl MenuRow {
+    pub fn new(label: impl Into<SharedString>) -> Self {
+        Self {
+            label: label.into(),
+            leading: None,
+            secondary: None,
+            disabled: false,
+        }
+    }
+
+    /// Build a non-interactive icon or avatar for each live popup frame.
+    pub fn leading<E: IntoElement>(mut self, make: impl Fn() -> E + 'static) -> Self {
+        self.leading = Some(Box::new(move || make().into_any_element()));
+        self
+    }
+
+    pub fn secondary(mut self, text: impl Into<SharedString>) -> Self {
+        self.secondary = Some(text.into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+struct Entry {
+    row: MenuRow,
+    action: Action,
 }
 
 enum Action {
     Run(Command),
     Pick(SharedString),
+    Radio(bool, Command),
+    Checkbox(bool, Command),
+    Label,
 }
 
 impl Entry {
     fn matches(&self, selected: Option<&SharedString>) -> bool {
-        matches!(&self.action, Action::Pick(value) if Some(value) == selected)
+        match &self.action {
+            Action::Pick(value) => Some(value) == selected,
+            Action::Radio(checked, _) | Action::Checkbox(checked, _) => *checked,
+            _ => false,
+        }
+    }
+
+    fn role(&self) -> Role {
+        match self.action {
+            Action::Run(_) => Role::MenuItem,
+            Action::Pick(_) => Role::ListBoxOption,
+            Action::Radio(..) => Role::MenuItemRadio,
+            Action::Checkbox(..) => Role::MenuItemCheckBox,
+            Action::Label => Role::Label,
+        }
+    }
+
+    fn enabled(&self) -> bool {
+        !self.row.disabled && !matches!(self.action, Action::Label)
+    }
+
+    fn height(&self) -> Pixels {
+        px(if matches!(self.action, Action::Label) {
+            28.
+        } else if self.row.leading.is_some() {
+            36.
+        } else {
+            32.
+        })
     }
 }
 
@@ -44,6 +111,8 @@ struct Menu {
     focus: Option<FocusHandle>,
     disabled: bool,
     entries: Vec<Entry>,
+    aria_label: Option<SharedString>,
+    observer: Option<BoundsObserver>,
 }
 
 impl Menu {
@@ -55,6 +124,8 @@ impl Menu {
             focus: None,
             disabled: false,
             entries: Vec::new(),
+            aria_label: None,
+            observer: None,
         }
     }
 }
@@ -64,6 +135,7 @@ impl Menu {
 #[derive(IntoElement)]
 pub struct DropdownMenu {
     menu: Menu,
+    trigger: Option<AnyElement>,
     label: Option<SharedString>,
     variant: ButtonVariant,
     size: ButtonSize,
@@ -73,6 +145,7 @@ impl DropdownMenu {
     pub fn new(id: impl Into<ElementId>, stack: OverlayStack) -> Self {
         Self {
             menu: Menu::new(id, stack),
+            trigger: None,
             label: None,
             variant: ButtonVariant::Outline,
             size: ButtonSize::Default,
@@ -94,6 +167,29 @@ impl DropdownMenu {
         self.label = Some(label.into());
         self
     }
+    /// Replace the button with custom, non-interactive content. The menu
+    /// supplies focus, activation, and popup placement. Use `aria_label`
+    /// for an icon-only trigger.
+    pub fn trigger(mut self, element: impl IntoElement) -> Self {
+        self.trigger = Some(element.into_any_element());
+        self
+    }
+    pub fn aria_label(mut self, name: impl Into<SharedString>) -> Self {
+        self.menu.aria_label = Some(name.into());
+        self
+    }
+    pub fn observe_bounds(mut self, observer: &BoundsObserver) -> Self {
+        self.menu.observer = Some(observer.clone());
+        self
+    }
+    /// Insert a heading skipped by keyboard navigation and typeahead.
+    pub fn group_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.menu.entries.push(Entry {
+            row: MenuRow::new(label),
+            action: Action::Label,
+        });
+        self
+    }
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = variant;
         self
@@ -103,22 +199,46 @@ impl DropdownMenu {
         self
     }
     pub fn item(
-        mut self,
+        self,
         label: impl Into<SharedString>,
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
+        self.row(MenuRow::new(label), run)
+    }
+    pub fn disabled_item(self, label: impl Into<SharedString>) -> Self {
+        self.row(MenuRow::new(label).disabled(true), |_, _| {})
+    }
+    pub fn row(mut self, row: MenuRow, run: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.menu.entries.push(Entry {
-            label: label.into(),
+            row,
             action: Action::Run(Box::new(run)),
-            disabled: false,
         });
         self
     }
-    pub fn disabled_item(mut self, label: impl Into<SharedString>) -> Self {
+    /// A controlled radio choice. Set `checked` on the current choice only.
+    /// Selecting it again closes the menu without invoking `run`.
+    pub fn radio_item(
+        mut self,
+        row: MenuRow,
+        checked: bool,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
         self.menu.entries.push(Entry {
-            label: label.into(),
-            action: Action::Run(Box::new(|_, _| {})),
-            disabled: true,
+            row,
+            action: Action::Radio(checked, Box::new(run)),
+        });
+        self
+    }
+    /// A controlled checkable command. Toggle the app's value in `run`.
+    pub fn checkbox_item(
+        mut self,
+        row: MenuRow,
+        checked: bool,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.menu.entries.push(Entry {
+            row,
+            action: Action::Checkbox(checked, Box::new(run)),
         });
         self
     }
@@ -129,6 +249,7 @@ impl DropdownMenu {
 #[derive(IntoElement)]
 pub struct Select {
     menu: Menu,
+    trigger: Option<AnyElement>,
     value: Option<SharedString>,
     default_value: Option<SharedString>,
     placeholder: Option<SharedString>,
@@ -141,6 +262,7 @@ impl Select {
     pub fn new(id: impl Into<ElementId>, stack: OverlayStack) -> Self {
         Self {
             menu: Menu::new(id, stack),
+            trigger: None,
             value: None,
             default_value: None,
             placeholder: None,
@@ -173,6 +295,29 @@ impl Select {
         self.placeholder = Some(label.into());
         self
     }
+    /// Replace the entire field, including its arrow. Supply non-interactive
+    /// content reflecting the current value. Select owns focus and activation.
+    pub fn trigger(mut self, element: impl IntoElement) -> Self {
+        self.trigger = Some(element.into_any_element());
+        self
+    }
+    /// Name the control separately from its selected value.
+    pub fn aria_label(mut self, name: impl Into<SharedString>) -> Self {
+        self.menu.aria_label = Some(name.into());
+        self
+    }
+    pub fn observe_bounds(mut self, observer: &BoundsObserver) -> Self {
+        self.menu.observer = Some(observer.clone());
+        self
+    }
+    /// Insert a heading skipped by keyboard navigation and typeahead.
+    pub fn group_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.menu.entries.push(Entry {
+            row: MenuRow::new(label),
+            action: Action::Label,
+        });
+        self
+    }
     pub fn value(mut self, value: impl Into<SharedString>) -> Self {
         self.value = Some(value.into());
         self
@@ -182,20 +327,19 @@ impl Select {
         self
     }
     pub fn option(self, value: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        self.add(value.into(), label.into(), false)
+        self.option_row(value, MenuRow::new(label))
     }
     pub fn disabled_option(
         self,
         value: impl Into<SharedString>,
         label: impl Into<SharedString>,
     ) -> Self {
-        self.add(value.into(), label.into(), true)
+        self.option_row(value, MenuRow::new(label).disabled(true))
     }
-    fn add(mut self, value: SharedString, label: SharedString, disabled: bool) -> Self {
+    pub fn option_row(mut self, value: impl Into<SharedString>, row: MenuRow) -> Self {
         self.menu.entries.push(Entry {
-            label,
-            action: Action::Pick(value),
-            disabled,
+            row,
+            action: Action::Pick(value.into()),
         });
         self
     }
@@ -225,7 +369,7 @@ impl Navigation {
             .map_or(0, |i| if backwards { n - i } else { i + 1 });
         self.active = (start..start + n)
             .map(|i| if backwards { n - 1 - i % n } else { i % n })
-            .find(|&i| !entries[i].disabled);
+            .find(|&i| entries[i].enabled());
     }
 
     fn search(&mut self, entries: &[Entry], text: &str, now: Instant) {
@@ -247,7 +391,7 @@ impl Navigation {
         self.query.push_str(&text);
         let n = entries.len();
         if let Some(i) = (start..start + n).map(|i| i % n).find(|&i| {
-            !entries[i].disabled && entries[i].label.to_lowercase().starts_with(&self.query)
+            entries[i].enabled() && entries[i].row.label.to_lowercase().starts_with(&self.query)
         }) {
             self.active = Some(i);
         }
@@ -313,7 +457,49 @@ impl Trigger {
             .is_some_and(|focus| focus.is_focused(window))
     }
 
-    fn wrap(self: Rc<Self>, child: impl IntoElement, cx: &mut App) -> impl IntoElement {
+    fn custom(
+        self: Rc<Self>,
+        child: AnyElement,
+        label: SharedString,
+        window: &Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let menu = &self.menu;
+        let id = if menu.disabled {
+            (menu.id.clone(), "disabled").into()
+        } else {
+            menu.id.clone()
+        };
+        let t = menu.theme;
+        let click = self.clone();
+        let button = div()
+            .id(id)
+            .flex()
+            .role(if self.select {
+                Role::ComboBox
+            } else {
+                Role::Button
+            })
+            .aria_label(menu.aria_label.clone().unwrap_or_else(|| label.clone()))
+            .aria_expanded(self.expanded(window, cx))
+            .when(self.select, |el| el.w_full().aria_value(label))
+            .when(menu.disabled, |el| el.opacity(0.5).cursor_not_allowed())
+            .when(!menu.disabled, |el| {
+                el.tab_index(0)
+                    .track_focus(&self.focus)
+                    .cursor_pointer()
+                    .focus_visible(move |s| s.shadow(vec![t.focus_ring(false)]))
+                    .on_click(move |_, w, cx| click.open(false, w, cx))
+            })
+            .child(if self.select {
+                measured(child, menu.observer.as_ref(), Part::SelectValue)
+            } else {
+                child
+            });
+        self.wrap(button, cx)
+    }
+
+    fn wrap(self: Rc<Self>, child: impl IntoElement, cx: &mut App) -> AnyElement {
         self.state
             .update(cx, |s, _| s.current = Rc::downgrade(&self));
         let state = self.state.clone();
@@ -339,10 +525,17 @@ impl Trigger {
                 }
             })
             .child(child)
+            .into_any_element()
     }
 
     fn open(self: &Rc<Self>, backwards: bool, window: &mut Window, cx: &mut App) {
-        if self.menu.disabled || self.menu.entries.is_empty() {
+        if self.menu.disabled
+            || self
+                .menu
+                .entries
+                .iter()
+                .all(|e| matches!(e.action, Action::Label))
+        {
             return;
         }
         let mut nav = Navigation {
@@ -350,7 +543,7 @@ impl Trigger {
                 .menu
                 .entries
                 .iter()
-                .position(|item| !item.disabled && item.matches(self.selected.as_ref())),
+                .position(|item| item.enabled() && item.matches(self.selected.as_ref())),
             ..Default::default()
         };
         if nav.active.is_none() {
@@ -388,6 +581,10 @@ impl Trigger {
 impl RenderOnce for DropdownMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let trigger = Rc::new(Trigger::new(self.menu, None, window, cx));
+        let label = self.label.unwrap_or_else(|| crate::LabelKey::Menu.text(cx));
+        if let Some(child) = self.trigger {
+            return trigger.custom(child, label, window, cx);
+        }
         let icon = matches!(
             self.size,
             ButtonSize::Icon | ButtonSize::IconLg | ButtonSize::IconSm | ButtonSize::IconXs
@@ -397,7 +594,10 @@ impl RenderOnce for DropdownMenu {
             .theme(trigger.menu.theme)
             .variant(self.variant)
             .size(self.size)
-            .label(self.label.unwrap_or_else(|| crate::LabelKey::Menu.text(cx)))
+            .label(label)
+            .when_some(trigger.menu.aria_label.clone(), |el, name| {
+                el.aria_label(name)
+            })
             .disabled(trigger.menu.disabled)
             .track_focus(&trigger.focus)
             .when(!icon, |el| {
@@ -431,8 +631,11 @@ impl RenderOnce for Select {
                 self.placeholder
                     .unwrap_or_else(|| crate::LabelKey::Select.text(cx))
             },
-            |item| item.label.clone(),
+            |item| item.row.label.clone(),
         );
+        if let Some(child) = self.trigger {
+            return trigger.custom(child, label, window, cx);
+        }
         let expanded = trigger.expanded(window, cx);
         let active = expanded || trigger.focus.is_focused(window);
         let tint = if active { t.primary } else { t.destructive };
@@ -450,6 +653,9 @@ impl RenderOnce for Select {
             })
             .role(Role::ComboBox)
             .aria_label(label.clone())
+            .when_some(trigger.menu.aria_label.clone(), |el, name| {
+                el.aria_label(name).aria_value(label.clone())
+            })
             .aria_expanded(expanded)
             .w_full()
             .flex()
@@ -481,7 +687,11 @@ impl RenderOnce for Select {
             .bg(t.card)
             .border_1()
             .border_color(t.border)
-            .child(div().truncate().child(label))
+            .child(measured(
+                div().truncate().child(label),
+                trigger.menu.observer.as_ref(),
+                Part::SelectValue,
+            ))
             .child(if expanded { "▴" } else { "▾" })
             .when(trigger.menu.disabled, |el| {
                 el.bg(t.muted).opacity(0.8).cursor_not_allowed()
@@ -517,7 +727,7 @@ impl Popup {
             return;
         };
         if trigger.menu.disabled
-            || entry.disabled
+            || !entry.enabled()
             || !trigger.focus.is_rendered(window)
             || !state
                 .popup_focus
@@ -529,7 +739,9 @@ impl Popup {
         let anchor = state.anchor;
         trigger.menu.stack.close(window, cx);
         match &entry.action {
-            Action::Run(run) => at_trigger(anchor, window, cx, run),
+            Action::Run(run) | Action::Checkbox(_, run) | Action::Radio(false, run) => {
+                at_trigger(anchor, window, cx, run)
+            }
             Action::Pick(value) if !entry.matches(trigger.selected.as_ref()) => {
                 if !trigger.controlled {
                     trigger.state.update(cx, |s, cx| {
@@ -541,7 +753,7 @@ impl Popup {
                     at_trigger(anchor, window, cx, |w, cx| change(value.clone(), w, cx));
                 }
             }
-            Action::Pick(_) => {}
+            Action::Pick(_) | Action::Label | Action::Radio(true, _) => {}
         }
     }
 
@@ -601,7 +813,7 @@ impl Popup {
         self.nav.update(cx, |nav, _| {
             if nav
                 .active
-                .is_some_and(|i| menu.entries.get(i).is_none_or(|e| e.disabled))
+                .is_some_and(|i| menu.entries.get(i).is_none_or(|e| !e.enabled()))
             {
                 nav.active = None;
                 nav.query.clear();
@@ -614,7 +826,9 @@ impl Popup {
             anchor,
             size(
                 anchor.size.width.max(px(180.)),
-                px(10. + 32. * menu.entries.len() as f32),
+                menu.entries
+                    .iter()
+                    .fold(px(10.), |h, entry| h + entry.height()),
             ),
             window.viewport_size(),
         );
@@ -646,33 +860,119 @@ impl Popup {
                 .text_size(px(14.))
                 .font(theme::sans())
         };
-        let row = move |i: usize, label: SharedString, disabled: bool, selected: bool| {
+        // Exit frames keep text and checks, never application elements or callbacks.
+        struct RowPreview {
+            label: SharedString,
+            secondary: Option<SharedString>,
+            height: Pixels,
+            disabled: bool,
+            selected: bool,
+            role: Role,
+        }
+        let labels: Vec<_> = menu
+            .entries
+            .iter()
+            .map(|e| RowPreview {
+                label: e.row.label.clone(),
+                secondary: e.row.secondary.clone(),
+                height: e.height(),
+                disabled: e.row.disabled,
+                selected: e.matches(trigger.selected.as_ref()),
+                role: e.role(),
+            })
+            .collect();
+
+        let row = move |i: usize, data: &RowPreview, leading: Option<AnyElement>| {
+            let check = matches!(data.role, Role::MenuItemRadio | Role::MenuItemCheckBox);
+            let rich = leading.is_some() || data.secondary.is_some() || check;
             div()
                 .flex()
                 .items_center()
-                .justify_between()
+                .when(!rich, |el| el.justify_between())
+                .when(rich, |el| el.gap(px(8.)))
                 .flex_none()
-                .h(px(32.))
+                .h(data.height)
                 .px(px(8.))
                 .rounded(px(theme::RADIUS_MD))
                 .when(active == Some(i), |el| {
                     el.bg(t.accent).text_color(t.accent_foreground)
                 })
-                .when(disabled, |el| el.opacity(0.5))
-                .child(div().truncate().child(label))
-                .when(selected, |el| el.child("✓"))
+                .when(data.disabled, |el| el.opacity(0.5))
+                .when(data.role == Role::Label, |el| {
+                    el.text_size(px(12.)).font_weight(gpui::FontWeight::MEDIUM)
+                })
+                .when(check, |el| {
+                    let mark = if data.role == Role::MenuItemRadio {
+                        "●"
+                    } else {
+                        "✓"
+                    };
+                    el.child(
+                        div()
+                            .w(px(16.))
+                            .flex_none()
+                            .when(data.selected, |d| d.child(mark)),
+                    )
+                })
+                .children(leading)
+                .child(div().truncate().child(data.label.clone()))
+                .when_some(data.secondary.clone(), |el, detail| {
+                    el.child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(t.muted_foreground)
+                            .child(detail),
+                    )
+                })
+                .when(data.selected && !check, |el| {
+                    el.when(rich, |el| el.child(div().flex_1())).child("✓")
+                })
         };
-        let labels: Vec<_> = menu
+        let rows = menu
             .entries
             .iter()
-            .map(|e| {
-                (
-                    e.label.clone(),
-                    e.disabled,
-                    e.matches(trigger.selected.as_ref()),
-                )
-            })
-            .collect();
+            .zip(&labels)
+            .enumerate()
+            .map(|(i, (entry, data))| {
+                let click = self.clone();
+                let hover = self.nav.clone();
+                let element = row(i, data, entry.row.leading.as_ref().map(|make| make()))
+                    .id(i)
+                    .role(data.role)
+                    .aria_label(data.label.clone())
+                    .when_some(data.secondary.clone(), |el, text| el.aria_description(text))
+                    .when(data.role == Role::ListBoxOption, |el| {
+                        el.aria_selected(data.selected)
+                    })
+                    .when(
+                        matches!(data.role, Role::MenuItemRadio | Role::MenuItemCheckBox),
+                        |el| el.aria_toggled(data.selected.into()),
+                    )
+                    .when(active == Some(i), |el| el.aria_active_descendant())
+                    .when(entry.enabled(), |el| {
+                        el.on_mouse_move(move |_, window, cx| {
+                            if hover.read(cx).active != Some(i) {
+                                hover.update(cx, |nav, _| nav.active = Some(i));
+                                window.refresh();
+                            }
+                        })
+                        .on_click(move |_, window, cx| click.activate(i, window, cx))
+                    });
+                let part = match data.role {
+                    Role::Label => Part::MenuLabel(i),
+                    Role::ListBoxOption => Part::SelectItem(i),
+                    _ => Part::MenuItem(i),
+                };
+                measured(element, menu.observer.as_ref(), part)
+            });
+        let popup = surface(p)
+            .id((menu.id.clone(), "popup"))
+            .role(if select { Role::ListBox } else { Role::Menu })
+            .occlude()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .children(rows);
         let scroll = self.scroll.clone();
         transition.record(move |remaining| {
             surface(remaining * p)
@@ -682,37 +982,14 @@ impl Popup {
                         .flex_none()
                         .relative()
                         .top(scroll.offset().y)
-                        .children(labels.iter().enumerate().map(
-                            |(i, (label, disabled, selected))| {
-                                row(i, label.clone(), *disabled, *selected)
-                            },
-                        )),
+                        .children(
+                            labels
+                                .iter()
+                                .enumerate()
+                                .map(|(i, data)| row(i, data, None)),
+                        ),
                 )
                 .into_any_element()
-        });
-        let rows = menu.entries.iter().enumerate().map(|(i, entry)| {
-            let click = self.clone();
-            let hover = self.nav.clone();
-            let selected = entry.matches(trigger.selected.as_ref());
-            row(i, entry.label.clone(), entry.disabled, selected)
-                .id(i)
-                .role(if select {
-                    Role::ListBoxOption
-                } else {
-                    Role::MenuItem
-                })
-                .aria_label(entry.label.clone())
-                .when(select, |el| el.aria_selected(selected))
-                .when(active == Some(i), |el| el.aria_active_descendant())
-                .when(!entry.disabled, |el| {
-                    el.on_mouse_move(move |_, window, cx| {
-                        if hover.read(cx).active != Some(i) {
-                            hover.update(cx, |nav, _| nav.active = Some(i));
-                            window.refresh();
-                        }
-                    })
-                    .on_click(move |_, window, cx| click.activate(i, window, cx))
-                })
         });
         let stack = menu.stack.clone();
         div()
@@ -727,15 +1004,15 @@ impl Popup {
                     stack.close(window, cx);
                 },
             ))
-            .child(
-                surface(p)
-                    .id((menu.id.clone(), "popup"))
-                    .role(if select { Role::ListBox } else { Role::Menu })
-                    .occlude()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .children(rows),
-            )
+            .child(measured(
+                popup,
+                menu.observer.as_ref(),
+                if select {
+                    Part::SelectSurface
+                } else {
+                    Part::MenuSurface
+                },
+            ))
             .into_any_element()
     }
 }
@@ -743,12 +1020,154 @@ impl Popup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::window_tests::{draw, key, run};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a Linux display"]
+    fn dropdown_defaults_and_grouped_radio_navigation() {
+        let focus = Rc::new(std::cell::OnceCell::new());
+        let read_focus = focus.clone();
+        let changed = Rc::new(std::cell::Cell::new(false));
+        let read_changed = changed.clone();
+        run(
+            move |w, cx| {
+                let (host, stack) = crate::OverlayHost::new(w, cx);
+                let menu = DropdownMenu::new("commands", stack.clone()).item("Save", |_, _| {});
+                assert_eq!(menu.variant, ButtonVariant::Outline);
+                assert_eq!(menu.size, ButtonSize::Default);
+                assert!(menu.trigger.is_none() && menu.menu.aria_label.is_none());
+                assert!(menu.menu.observer.is_none());
+                let entries = menu
+                    .group_label("Display")
+                    .radio_item(MenuRow::new("Detail").secondary("Full"), true, |_, _| {})
+                    .radio_item(MenuRow::new("Basic").disabled(true), false, |_, _| {})
+                    .checkbox_item(MenuRow::new("Show bars"), true, |_, _| {})
+                    .menu
+                    .entries;
+                assert!(!entries[0].matches(None));
+                assert!(entries[2].matches(None));
+                assert!(entries[4].matches(None));
+                let mut nav = Navigation::default();
+                nav.search(&entries, "d", Instant::now());
+                assert_eq!(nav.active, Some(2));
+                nav.step(&entries, false);
+                assert_eq!(nav.active, Some(4));
+                nav.step(&entries, false);
+                nav.step(&entries, false);
+                assert_eq!(nav.active, Some(2));
+                let handle = focus
+                    .get_or_init(|| cx.focus_handle().tab_stop(true))
+                    .clone();
+                Box::new(move |_, _| {
+                    let changed = changed.clone();
+                    div()
+                        .size_full()
+                        .child(
+                            DropdownMenu::new("view", stack.clone())
+                                .track_focus(&handle)
+                                .trigger(div().child("View"))
+                                .aria_label("Choose view")
+                                .group_label("Display")
+                                .radio_item(MenuRow::new("Basic"), false, move |_, _| {
+                                    changed.set(true)
+                                })
+                                .radio_item(MenuRow::new("Detail"), true, |_, _| {
+                                    panic!("already selected")
+                                }),
+                        )
+                        .child(host.clone())
+                        .into_any_element()
+                })
+            },
+            move |w, cx| {
+                let handle = read_focus.get().unwrap();
+                handle.focus(w, cx);
+                key(w, cx, "down");
+                draw(w, cx);
+                key(w, cx, "enter");
+                draw(w, cx);
+                assert!(handle.is_focused(w));
+                assert!(!read_changed.get());
+                key(w, cx, "down");
+                draw(w, cx);
+                key(w, cx, "up");
+                key(w, cx, "enter");
+                draw(w, cx);
+                assert!(read_changed.get());
+                assert!(handle.is_focused(w));
+            },
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a Linux display"]
+    fn select_defaults_and_custom_trigger_keyboard_selection() {
+        let focus = Rc::new(std::cell::OnceCell::new());
+        let selected = Rc::new(std::cell::RefCell::new(None));
+        let read_focus = focus.clone();
+        let read_selection = selected.clone();
+        let bounds = Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()));
+        let measured = bounds.clone();
+        let observer = BoundsObserver::new(move |part, rect| {
+            measured.borrow_mut().insert(part, rect);
+        });
+        run(
+            move |w, cx| {
+                let (host, stack) = crate::OverlayHost::new(w, cx);
+                let select = Select::new("choice", stack.clone()).option("a", "A");
+                assert_eq!(select.size, ControlSize::Default);
+                assert!(!select.invalid && !select.menu.disabled);
+                assert!(select.trigger.is_none() && select.menu.aria_label.is_none());
+                assert!(select.menu.observer.is_none());
+                assert!(select.value.is_none() && select.default_value.is_none());
+                let handle = focus
+                    .get_or_init(|| cx.focus_handle().tab_stop(true))
+                    .clone();
+                Box::new(move |_, _| {
+                    let result = selected.clone();
+                    div()
+                        .size_full()
+                        .child(
+                            Select::new("choice", stack.clone())
+                                .track_focus(&handle)
+                                .observe_bounds(&observer)
+                                .aria_label("Language")
+                                .trigger(div().child("Choose"))
+                                .group_label("Languages")
+                                .option_row("ko", MenuRow::new("한국어").leading(|| "K"))
+                                .on_change(move |value, _, _| *result.borrow_mut() = Some(value)),
+                        )
+                        .child(host.clone())
+                        .into_any_element()
+                })
+            },
+            move |w, cx| {
+                let handle = read_focus.get().unwrap();
+                handle.focus(w, cx);
+                key(w, cx, "enter");
+                draw(w, cx);
+                {
+                    let parts = bounds.borrow();
+                    assert!(parts[&Part::SelectValue].size.width > px(0.));
+                    assert_eq!(parts[&Part::SelectSurface].size.height, px(74.));
+                    assert_eq!(parts[&Part::MenuLabel(0)].size.height, px(28.));
+                    assert_eq!(parts[&Part::SelectItem(1)].size.height, px(36.));
+                }
+                key(w, cx, "enter");
+                draw(w, cx);
+                assert_eq!(read_selection.borrow().as_deref(), Some("ko"));
+                assert!(handle.is_focused(w));
+            },
+        );
+    }
 
     fn options() -> [Entry; 4] {
         ["Banana", "Blackberry", "Blueberry", "한국어"].map(|label| Entry {
-            label: label.into(),
+            row: MenuRow::new(label).disabled(label == "Blackberry"),
             action: Action::Pick(label.into()),
-            disabled: label == "Blackberry",
         })
     }
 
@@ -784,12 +1203,11 @@ mod tests {
     fn selection_identity_uses_values_and_excludes_commands() {
         let value = SharedString::from("ko");
         let mut entry = Entry {
-            label: "한국어".into(),
+            row: MenuRow::new("한국어"),
             action: Action::Pick(value.clone()),
-            disabled: false,
         };
         assert!(entry.matches(Some(&value)));
-        assert!(!entry.matches(Some(&entry.label)));
+        assert!(!entry.matches(Some(&entry.row.label)));
         entry.action = Action::Run(Box::new(|_, _| {}));
         assert!(!entry.matches(Some(&value)));
         assert!(!entry.matches(None));

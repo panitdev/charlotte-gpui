@@ -212,7 +212,8 @@ macro_rules! field {
             }
 
             /// Equal values preserve selection and undo. Only the latest external
-            /// replacement is applied after preedit finishes.
+            /// replacement is applied after preedit finishes. Replacing the
+            /// value puts the caret at the end of the new text.
             pub fn set_value(
                 &mut self,
                 value: impl Into<SharedString>,
@@ -232,8 +233,15 @@ macro_rules! field {
                     value,
                     &mut self.pending,
                 ) {
-                    self.editor
-                        .update(cx, |state, cx| state.set_value(value, window, cx));
+                    self.editor.update(cx, |state, cx| {
+                        state.set_value(value, window, cx);
+                        if $multiline {
+                            // Native multiline replacements reset to the start.
+                            // Use the actual length after native normalization.
+                            let end = state.text().len();
+                            state.set_selected_range(end..end, cx);
+                        }
+                    });
                     self.committed = self.editor.read(cx).text().clone();
                 }
             }
@@ -242,6 +250,46 @@ macro_rules! field {
 }
 field!(InputState, InputBuilder, NativeInput, false);
 field!(TextareaState, TextareaBuilder, NativeTextarea, true);
+
+impl TextareaState {
+    /// The active caret's UTF-8 byte offset, including any marked text.
+    pub fn cursor(&self, cx: &App) -> usize {
+        self.editor.read(cx).cursor()
+    }
+
+    /// Select a UTF-8 byte range, or pass `offset..offset` to move the caret.
+    /// The editor expands selections to character boundaries and clips a caret
+    /// to the preceding boundary. Returns false during IME composition.
+    pub fn set_selected_range(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> bool {
+        if self.is_composing(cx) {
+            return false;
+        }
+        self.editor
+            .update(cx, |state, cx| state.set_selected_range(range, cx));
+        true
+    }
+
+    /// Insert at the caret, replacing any selection as a single native edit.
+    /// A changed value emits [TextEvent::Change]. Returns false during IME
+    /// composition, leaving the marked text and selection intact.
+    pub fn insert(
+        &mut self,
+        text: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_composing(cx) {
+            return false;
+        }
+        self.pending = None;
+        self.editor.update(cx, |state, cx| {
+            // Native insert ignores the selection. Replace follows typing
+            // semantics for both an empty caret and a selected range.
+            state.replace(text, window, cx);
+        });
+        true
+    }
+}
 
 fn replacement(
     current: &str,

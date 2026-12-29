@@ -1,7 +1,11 @@
 //! Local, deterministic replies. The gallery owns the queue and its timer.
 use charlotte_gpui::{
-    Button, ButtonSize, ButtonVariant, OverlayStack, TextareaState, Theme,
-    labs::{AgentChat, AgentRun, AgentStep, AgentStepState, StreamText},
+    BoundsObserver, Button, ButtonSize, ButtonStyle, ButtonVariant, OverlayStack, Part,
+    TextareaState, Theme,
+    labs::{
+        AgentChat, AgentReply, AgentRun, AgentStep, AgentStepState, BubbleStyle, ChatComposer,
+        ChatStyle, ComposerStyle, StreamText,
+    },
 };
 use gpui::{Context, Entity, FontWeight, SharedString, Task, Window, div, prelude::*, px};
 use std::time::Duration;
@@ -19,6 +23,9 @@ struct Turn {
 pub struct Stream {
     pub theme: Theme,
     draft: Entity<TextareaState>,
+    comment: Entity<TextareaState>,
+    last_comment: SharedString,
+    editor_height: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     turns: Vec<Turn>,
     active: usize,
     timer: Option<Task<()>>,
@@ -34,6 +41,13 @@ impl Stream {
                 .build(window, cx)
         });
         cx.observe(&draft, |_, _, cx| cx.notify()).detach();
+        let comment = cx.new(|cx| {
+            TextareaState::builder()
+                .placeholder("Write a comment")
+                .max_rows(5)
+                .build(window, cx)
+        });
+        cx.observe(&comment, |_, _, cx| cx.notify()).detach();
         let turns = vec![
             Turn {
                 question: QUESTION.into(),
@@ -49,6 +63,9 @@ impl Stream {
         Self {
             theme: Theme::default(),
             draft,
+            comment,
+            last_comment: "".into(),
+            editor_height: Default::default(),
             active: turns.len(),
             turns,
             timer: None,
@@ -126,12 +143,70 @@ impl Render for Stream {
         let active = self.active;
         let busy = active < self.turns.len();
         let view = cx.entity().downgrade();
-        let mut chat = AgentChat::new("conversation", t).height(420.).composer(
-            &self.draft,
-            move |text, _, cx| {
-                let _ = view.update(cx, |this, cx| this.enqueue(text, true, cx));
+        let style = ComposerStyle {
+            insets: px(7.).into(),
+            corners: px(24.).into(),
+            gap: px(4.),
+            editor_padding: Some(gpui::Edges {
+                top: px(7.),
+                bottom: px(7.),
+                ..Default::default()
+            }),
+            line_height: px(22.),
+            send: ButtonStyle {
+                disabled_background: Some(t.muted),
+                disabled_foreground: Some(t.muted_foreground),
+                disabled_opacity: Some(1.),
+                ..Default::default()
             },
-        );
+            ..Default::default()
+        };
+        let mut chat = AgentChat::new("conversation", t)
+            .height(420.)
+            .style(ChatStyle {
+                max_width: px(760.),
+                insets: Some(px(16.).into()),
+                row_gap: Some(px(18.)),
+                selectable: true,
+                user: BubbleStyle {
+                    background: Some(t.secondary),
+                    width_fraction: 0.82,
+                    max_width: Some(px(560.)),
+                    corners: gpui::Corners {
+                        bottom_right: px(6.),
+                        ..gpui::Corners::all(px(22.))
+                    },
+                    line_height: Some(px(21.)),
+                    ..Default::default()
+                },
+                agent: BubbleStyle {
+                    background: Some(t.muted),
+                    padding: Some(px(14.).into()),
+                    corners: gpui::Corners {
+                        top_left: px(6.),
+                        ..gpui::Corners::all(px(22.))
+                    },
+                    ..Default::default()
+                },
+                jump: Some(gpui::point(px(0.).into(), px(12.).into())),
+                top_fade: false,
+            })
+            .tail_motion(true)
+            .flight_target(("prompt", self.turns.len() - 1))
+            .before_composer(
+                div()
+                    .px_4()
+                    .pb_2()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(t.muted_foreground)
+                    .child(if busy { "Writing a reply…" } else { "Ready" }),
+            )
+            .leading(div().rounded_full().bg(t.muted).px_3().py_2().child("Docs"))
+            .composer_style(style)
+            .composer(&self.draft, move |text, _, cx| {
+                let _ = view.update(cx, |this, cx| this.enqueue(text, true, cx));
+            });
         if busy {
             let view = cx.entity().downgrade();
             chat = chat.on_stop(move |_, cx| {
@@ -141,7 +216,28 @@ impl Render for Stream {
         for (i, turn) in self.turns.iter().enumerate() {
             chat = chat.user(("prompt", i), turn.question.clone(), i > active);
             if i <= active {
-                chat = chat.reply(("reply", i), turn.answer.clone(), i == active);
+                chat = if i < 2 {
+                    chat.reply(("reply", i), turn.answer.clone(), false)
+                } else {
+                    let answer = AgentReply::new("answer", turn.answer.clone())
+                        .theme(t)
+                        .fresh(true)
+                        .style(BubbleStyle {
+                            thinking: Some(t.muted_foreground),
+                            background: Some(t.muted),
+                            ..Default::default()
+                        })
+                        .streaming(i == active);
+                    chat.turn(
+                        ("reply", i),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_xs().text_color(t.muted_foreground).child("Docs"))
+                            .child(answer),
+                    )
+                };
             }
         }
         let row = || {
@@ -162,6 +258,26 @@ impl Render for Stream {
                 .border_1()
                 .border_color(t.border)
         };
+        let view = cx.weak_entity();
+        let height = self.editor_height.clone();
+        let observer = BoundsObserver::new(move |part, bounds| {
+            if part == Part::Editor {
+                height.set(bounds.size.height);
+            }
+        });
+        let comment = ChatComposer::new("comment", &self.comment, move |text, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.last_comment = format!(
+                    "{text}   ·   Editor height at send  {} px",
+                    f32::from(this.editor_height.get())
+                )
+                .into();
+                cx.notify();
+            });
+        })
+        .theme(t)
+        .style(style)
+        .observe_bounds(&observer);
         let run = AgentRun::new("run", t)
             .thinking(AgentStep::new(
                 "plan",
@@ -230,5 +346,10 @@ impl Render for Stream {
                 ),
             )
             .child(card().p_5().child(run))
+            .child(label("Standalone comment"))
+            .child(comment)
+            .when(!self.last_comment.is_empty(), |el| {
+                el.child(self.last_comment.clone())
+            })
     }
 }
